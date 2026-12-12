@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Card Binder</title>
+<meta name="description" content="Scan, organize and price-check a Pokémon trading card collection.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#f6f6f4,#121316);--card:light-dark(#fff,#1c1e23);--ink:light-dark(#16181d,#eef0f3);--mute:light-dark(#5d6470,#a3a9b4);
+--line:light-dark(#e2e3e6,#2c2f36);--red:#d8342b;--red2:#a82219;--yel:#ffcb05;--good:#1f9d55;--bad:#c8372d}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Fredoka,Inter,sans-serif;line-height:1.1;margin:0}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--yel);outline-offset:2px}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+
+header{background:var(--red);color:#fff;border-bottom:6px solid #16181d;position:relative;overflow:hidden}
+header::after{content:"";position:absolute;right:-70px;top:-70px;width:260px;height:260px;border-radius:50%;
+ border:34px solid rgba(255,255,255,.12);pointer-events:none}
+.top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px;padding:22px 0 18px}
+.top h1{font-size:clamp(32px,6vw,48px)}
+.top p{margin:4px 0 0;opacity:.9}
+.stats{display:flex;gap:22px;flex-wrap:wrap}
+.stat b{display:block;font:600 clamp(26px,4.5vw,36px)/1 Fredoka,sans-serif}
+.stat span{font-size:13px;opacity:.9}
+nav{display:flex;gap:6px;padding-bottom:0}
+nav button{border:0;background:rgba(0,0,0,.18);color:#fff;padding:10px 18px;border-radius:12px 12px 0 0;min-height:44px;font-weight:600}
+nav button[aria-selected=true]{background:var(--bg);color:var(--ink)}
+
+main{padding:20px 0 60px}
+.view[hidden]{display:none}
+.btn{border:2px solid #16181d;background:var(--yel);color:#16181d;padding:10px 18px;border-radius:12px;font-weight:600;min-height:44px;box-shadow:0 3px 0 #16181d}
+.btn:active{transform:translateY(2px);box-shadow:0 1px 0 #16181d}
+.btn.ghost{background:var(--card);color:var(--ink);border-color:var(--line);box-shadow:none}
+.btn.red{background:var(--red);color:#fff}
+.btn:disabled{opacity:.5;cursor:default}
+input[type=text],input[type=search],input[type=number],select{background:var(--card);border:2px solid var(--line);border-radius:10px;padding:9px 12px;min-height:44px;font-size:16px}
+label.f{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
+
+.toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:14px}
+.toolbar .grow{flex:1 1 220px}
+.toolbar .grow input{width:100%}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 18px}
+.chip{border:2px solid var(--line);background:var(--card);border-radius:999px;padding:6px 14px;min-height:38px;font-size:14px;font-weight:500}
+.chip[aria-pressed=true]{background:#16181d;color:#fff;border-color:#16181d}
+:root[data-theme=dark] .chip[aria-pressed=true]{background:var(--yel);color:#16181d;border-color:var(--yel)}
+
+.group{margin-bottom:28px}
+.ghead{display:flex;align-items:center;gap:10px;margin:0 0 12px;padding-bottom:8px;border-bottom:2px solid var(--line)}
+.ghead h2{font-size:24px}
+.ghead .sum{margin-left:auto;font-weight:600;color:var(--mute)}
+.dot{width:16px;height:16px;border-radius:50%;flex:none;border:2px solid rgba(0,0,0,.25)}
+
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px}
+.tile{background:none;border:0;padding:0;text-align:start;display:grid;gap:6px;position:relative}
+.tile img,.ph{width:100%;aspect-ratio:63/88;border-radius:10px;object-fit:cover;background:var(--line);box-shadow:0 4px 14px rgba(0,0,0,.18);transition:transform .15s}
+.tile:hover img{transform:translateY(-3px) rotate(-1deg)}
+.tile .nm{font-weight:600;font-size:14px;line-height:1.25}
+.tile .meta{font-size:13px;color:var(--mute);display:flex;justify-content:space-between;gap:6px}
+.price{font-weight:700;color:var(--good)}
+.qty{position:absolute;top:6px;left:6px;background:#16181d;color:#fff;border-radius:8px;padding:1px 8px;font-size:13px;font-weight:700}
+.ph{display:grid;place-items:center;color:var(--mute);font-size:13px;padding:8px;text-align:center}
+
+.empty{background:var(--card);border:2px dashed var(--line);border-radius:18px;padding:40px 20px;text-align:center;display:grid;gap:12px;justify-items:center}
+.empty svg{width:120px;height:120px}
+
+.scan{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:24px;align-items:start}
+@media(max-width:760px){.scan{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--card);border:2px solid var(--line);border-radius:18px;padding:18px;display:grid;gap:14px}
+.panel h2{font-size:24px}
+.drop{border:3px dashed var(--line);border-radius:14px;padding:22px 14px;text-align:center;display:grid;gap:10px;justify-items:center;cursor:pointer}
+.drop.over{border-color:var(--red)}
+.drop img{max-height:280px;max-width:100%;border-radius:10px}
+.bar{height:10px;background:var(--line);border-radius:6px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--red);transition:width .2s}
+.hint{font-size:13px;color:var(--mute);margin:0}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+.row>*{flex:1 1 140px}
+.row>.btn{flex:0 0 auto}
+.ocr{font-size:13px;color:var(--mute);white-space:pre-wrap;max-height:90px;overflow:auto;background:var(--bg);padding:8px;border-radius:8px}
+.results .tile .add{position:absolute;right:6px;top:6px;background:var(--yel);color:#16181d;border:2px solid #16181d;border-radius:50%;width:36px;height:36px;font-weight:700;font-size:20px;line-height:1;display:grid;place-items:center}
+.status{font-weight:500}
+
+dialog{border:0;border-radius:20px;padding:0;max-width:880px;width:calc(100% - 24px);background:var(--card);color:var(--ink)}
+dialog::backdrop{background:rgba(10,10,14,.6)}
+.dlg{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:22px;padding:22px}
+@media(max-width:680px){.dlg{grid-template-columns:minmax(0,1fr)}.dlg>img{max-width:260px;margin:0 auto}}
+.dlg>img{width:100%;border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.dlg h2{font-size:32px}
+.sub{color:var(--mute);margin:4px 0 12px}
+.big{font:700 40px/1 Fredoka,sans-serif;color:var(--good)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--mute);font-weight:500}
+tr.sel td{background:light-dark(#fff6d1,#3a3214);font-weight:600}
+.scroll{overflow-x:auto}
+.sec{display:grid;gap:8px;margin-top:16px}
+.sec h3{font-size:18px}
+.x{position:absolute;right:10px;top:10px;width:44px;height:44px;border-radius:50%;border:0;background:var(--bg);font-size:22px}
+.stepper{display:inline-flex;align-items:center;border:2px solid var(--line);border-radius:12px;overflow:hidden}
+.stepper button{border:0;background:var(--bg);width:44px;height:44px;font-size:20px}
+.stepper span{min-width:44px;text-align:center;font-weight:700}
+a{color:var(--red)}
+.ttype{display:inline-block;padding:2px 10px;border-radius:999px;color:#fff;font-size:13px;font-weight:600;margin-right:4px;text-shadow:0 1px 1px rgba(0,0,0,.3)}
+details summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+.toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#16181d;color:#fff;padding:10px 18px;border-radius:12px;font-weight:500;opacity:0;transition:opacity .2s;pointer-events:none;z-index:9}
+.toast.on{opacity:1}
+footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid var(--line)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+ <div class="wrap">
+  <div class="top">
+   <div><h1>Card Binder</h1><p>Scan it, sort it, see what it's worth.</p></div>
+   <div class="stats">
+    <div class="stat"><b id="stValue">$0.00</b><span>collection value</span></div>
+    <div class="stat"><b id="stCards">0</b><span>cards</span></div>
+    <div class="stat"><b id="stTop">—</b><span>most valuable</span></div>
+   </div>
+  </div>
+  <nav role="tablist">
+   <button role="tab" id="tabCol" aria-selected="true" data-v="col">My collection</button>
+   <button role="tab" id="tabAdd" aria-selected="false" data-v="add">Scan &amp; add</button>
+  </nav>
+ </div>
+</header>
+
+<main class="wrap">
+ <section class="view" id="vCol">
+  <div class="toolbar">
+   <label class="f grow">Search my cards<input type="search" id="q" placeholder="Name, set, type…"></label>
+   <label class="f">Sort by theme
+    <select id="groupBy">
+     <option value="type">Pokémon type</option>
+     <option value="set">Set</option>
+     <option value="rarity">Rarity</option>
+     <option value="kind">Pokémon / Trainer / Energy</option>
+     <option value="theme">My themes</option>
+     <option value="none">No grouping</option>
+    </select></label>
+   <label class="f">Order
+    <select id="sortBy">
+     <option value="value">Most valuable</option>
+     <option value="name">Name A–Z</option>
+     <option value="added">Recently added</option>
+     <option value="number">Set number</option>
+    </select></label>
+   <button class="btn ghost" id="refreshAll">Refresh prices</button>
+  </div>
+  <div class="chips" id="themeChips"></div>
+  <div id="colBody"></div>
+ </section>
+
+ <section class="view" id="vAdd" hidden>
+  <div class="scan">
+   <div class="panel">
+    <h2>Scan a card</h2>
+    <label class="drop" id="drop" for="file">
+     <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="4"/></svg>
+     <b>Take a photo or choose one</b>
+     <span class="hint">Lay the card flat in good light and fill the frame. The name at the top and the number at the bottom (like 025/165) are what we read.</span>
+     <input type="file" id="file" accept="image/*" capture="environment" hidden>
+    </label>
+    <div id="scanState" hidden>
+     <div class="bar"><i id="barI"></i></div>
+     <p class="status" id="scanMsg"></p>
+     <div class="ocr" id="ocrText" hidden></div>
+    </div>
+    <hr style="border:0;border-top:2px solid var(--line);width:100%">
+    <h2>Or look it up</h2>
+    <form id="manual" class="row">
+     <label class="f" style="flex:2 1 160px">Card name<input type="text" id="mName" placeholder="Pikachu" autocomplete="off"></label>
+     <label class="f">Number (optional)<input type="text" id="mNum" placeholder="25" inputmode="numeric" autocomplete="off"></label>
+     <button class="btn" type="submit">Search</button>
+    </form>
+    <p class="hint">Tip: the number in the bottom corner narrows it to the exact print.</p>
+   </div>
+   <div class="panel">
+    <h2 id="resTitle">Matches</h2>
+    <p class="hint" id="resHint">Scan or search and the matching cards appear here. Tap the one that looks exactly like yours to add it.</p>
+    <div class="grid results" id="results"></div>
+   </div>
+  </div>
+ </section>
+
+ <footer>
+  <p>Prices: TCGplayer market prices (US dollars) and Cardmarket trend prices (euros), via the Pokémon TCG API, with TCGdex as a backup. Marketplaces update these about once a day; tap <b>Refresh prices</b> for the latest. Your collection is saved in this browser on this device. Back it up below.</p>
+  <details>
+   <summary>Backup, restore &amp; settings</summary>
+   <div class="row" style="margin:8px 0">
+    <button class="btn ghost" id="exportBtn">Download backup</button>
+    <label class="btn ghost" style="display:grid;place-items:center">Restore backup<input type="file" id="importFile" accept="application/json,.json" hidden></label>
+   </div>
+   <label class="f" style="max-width:420px">Pokémon TCG API key (optional, raises the daily lookup limit; free at dev.pokemontcg.io)
+    <input type="text" id="apiKey" autocomplete="off" placeholder="Paste key here"></label>
+  </details>
+ </footer>
+</main>
+
+<dialog id="dlg"></dialog>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const safeUrl=u=>/^https:\/\//.test(u||'')?u:'';
+const usd=n=>n==null||isNaN(n)?'—':'$'+Number(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+const eur=n=>n==null||isNaN(n)?'—':'€'+Number(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+
+const TYPE_COLORS={Grass:'#3fa34d',Fire:'#e8542f',Water:'#2f8de4',Lightning:'#f2c318',Psychic:'#a95bc9',Fighting:'#b4612e',
+ Darkness:'#3d3f4a',Metal:'#8f9aa5',Fairy:'#e679b3',Dragon:'#b8952a',Colorless:'#b9b6ad',Trainer:'#5b6b7d',Energy:'#16181d'};
+const VARIANT_NAMES={normal:'Regular',holofoil:'Holo',reverseHolofoil:'Reverse holo','1stEditionHolofoil':'1st edition holo',
+ '1stEditionNormal':'1st edition',unlimitedHolofoil:'Unlimited holo',unlimited:'Unlimited'};
+const CONDITIONS=['Near mint','Lightly played','Moderately played','Heavily played','Damaged'];
+
+/* ---------- storage ---------- */
+const KEY='cardbinder.v1';
+let S={cards:[],themes:['Favorites','Trade pile','Legendaries'],apiKey:'',ui:{groupBy:'type',sortBy:'value',theme:''}};
+try{const raw=localStorage.getItem(KEY);if(raw)S={...S,...JSON.parse(raw)}}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('Could not save — browser storage is full or blocked')}};
+
+const toast=(m)=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),2600)};
+
+/* ---------- card data APIs ---------- */
+const PTCG='https://api.pokemontcg.io/v2/cards';
+const FIELDS='id,name,number,set,rarity,supertype,subtypes,types,hp,images,tcgplayer,cardmarket';
+async function getJSON(url,opts={},ms=20000){
+ const ac=new AbortController();const t=setTimeout(()=>ac.abort(),ms);
+ try{const r=await fetch(url,{...opts,signal:ac.signal});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json()}
+ finally{clearTimeout(t)}
+}
+function normPtcg(c){
+ const tp=c.tcgplayer||{},cm=c.cardmarket||{},cp=cm.prices||{};
+ const variants={};for(const[k,v]of Object.entries(tp.prices||{}))variants[k]={low:v.low,mid:v.mid,high:v.high,market:v.market};
+ return{id:c.id,src:'ptcg',name:c.name,number:c.number,rarity:c.rarity||'',kind:c.supertype||'',subtypes:c.subtypes||[],types:c.types||[],hp:c.hp||'',
+  set:{id:c.set?.id,name:c.set?.name||'',series:c.set?.series||'',total:c.set?.printedTotal,date:c.set?.releaseDate||''},
+  img:c.images?.small||'',imgL:c.images?.large||c.images?.small||'',
+  tcg:{url:tp.url||'',updated:tp.updatedAt||'',variants},
+  cm:{url:cm.url||'',updated:cm.updatedAt||'',trend:cp.trendPrice,avg:cp.averageSellPrice,low:cp.lowPrice,avg30:cp.avg30}};
+}
+function normDex(c){
+ const p=c.pricing||{},tp=p.tcgplayer||{},cm=p.cardmarket||{};
+ const map={normal:'normal',holofoil:'holofoil','reverse-holofoil':'reverseHolofoil','1st-edition-holofoil':'1stEditionHolofoil','1st-edition':'1stEditionNormal'};
+ const variants={};for(const[k,v]of Object.entries(tp)){if(v&&typeof v==='object'&&('marketPrice' in v||'midPrice' in v))variants[map[k]||k]={low:v.lowPrice,mid:v.midPrice,high:v.highPrice,market:v.marketPrice}}
+ const base=c.image||'';
+ return{id:'dex:'+c.id,src:'dex',name:c.name,number:c.localId||'',rarity:c.rarity||'',kind:c.category==='Pokemon'?'Pokémon':(c.category||''),subtypes:[c.stage].filter(Boolean),types:c.types||[],hp:c.hp?String(c.hp):'',
+  set:{id:c.set?.id,name:c.set?.name||'',series:'',total:c.set?.cardCount?.official,date:''},
+  img:base?base+'/low.webp':'',imgL:base?base+'/high.webp':'',
+  tcg:{url:'',updated:tp.updated||'',variants},
+  cm:{url:'',updated:cm.updated||'',trend:cm.trend,avg:cm.avg,low:cm.low,avg30:cm.avg30}};
+}
+async function ptcgSearch(q,size=36){
+ const h=S.apiKey?{headers:{'X-Api-Key':S.apiKey}}:{};
+ const url=`${PTCG}?q=${encodeURIComponent(q)}&pageSize=${size}&orderBy=-set.releaseDate&select=${FIELDS}`;
+ const j=await getJSON(url,h);return (j.data||[]).map(normPtcg);
+}
+async function dexSearch(name,num){
+ let list=await getJSON(`https://api.tcgdex.net/v2/en/cards?name=${encodeURIComponent(name)}`);
+ if(num)list=list.filter(c=>String(c.localId).replace(/^0+/,'')===String(num).replace(/^0+/,''));
+ list=list.slice(0,24);
+ const full=await Promise.all(list.map(c=>getJSON(`https://api.tcgdex.net/v2/en/cards/${encodeURIComponent(c.id)}`).catch(()=>null)));
+ return full.filter(Boolean).map(normDex);
+}
+const nameQ=n=>{n=n.trim().replace(/["\\]/g,'');return /\s/.test(n)?`name:"${n}"`:`name:${n}*`};
+async function search(name,num){
+ let q=nameQ(name);if(num)q+=` number:${num.replace(/^0+(?=\d)/,'')}`;
+ try{const r=await ptcgSearch(q);if(r.length)return r}catch(e){console.warn('pokemontcg.io failed',e)}
+ try{return await dexSearch(name,num)}catch(e){console.warn('tcgdex failed',e);throw e}
+}
+
+/* ---------- pricing helpers ---------- */
+const VPREF=['holofoil','normal','reverseHolofoil','1stEditionHolofoil','unlimitedHolofoil','1stEditionNormal'];
+const pickVariant=c=>{const v=Object.keys(c.tcg?.variants||{});return VPREF.find(k=>v.includes(k))||v[0]||''};
+function unitPrice(it){
+ const v=it.card.tcg?.variants?.[it.variant];
+ const n=v?(v.market??v.mid??v.low):null;
+ return n!=null?{n,cur:'USD'}:(it.card.cm?.trend!=null?{n:it.card.cm.trend,cur:'EUR'}:null);
+}
+const fmtP=p=>!p?'—':p.cur==='USD'?usd(p.n):eur(p.n);
+const usdValue=it=>{const p=unitPrice(it);return p&&p.cur==='USD'?p.n*it.qty:0};
+
+/* ---------- collection ---------- */
+function addCard(card){
+ const ex=S.cards.find(i=>i.card.id===card.id);
+ if(ex){ex.qty++;save();render();toast(`Another ${card.name} added — you have ${ex.qty}`);return}
+ S.cards.push({uid:Date.now().toString(36)+Math.random().toString(36).slice(2,6),card,variant:pickVariant(card),qty:1,cond:CONDITIONS[0],themes:[],added:Date.now(),priced:Date.now()});
+ save();render();toast(`${card.name} added to the binder`);
+}
+function groupKeys(it,by){
+ const c=it.card;
+ if(by==='type')return c.types?.length?c.types:[c.kind==='Trainer'?'Trainer':c.kind==='Energy'?'Energy':'Other'];
+ if(by==='set')return[c.set?.name||'Unknown set'];
+ if(by==='rarity')return[c.rarity||'Unlisted rarity'];
+ if(by==='kind')return[c.kind||'Other'];
+ if(by==='theme')return it.themes.length?it.themes:['No theme yet'];
+ return['All cards'];
+}
+const numKey=n=>{const m=String(n).match(/\d+/);return m?+m[0]:9999};
+function sorted(list,by){
+ const f={value:(a,b)=>(unitPrice(b)?.n||0)-(unitPrice(a)?.n||0),name:(a,b)=>a.card.name.localeCompare(b.card.name),
+  added:(a,b)=>b.added-a.added,number:(a,b)=>(a.card.set?.name||'').localeCompare(b.card.set?.name||'')||numKey(a.card.number)-numKey(b.card.number)}[by];
+ return [...list].sort(f);
+}
+function tileHTML(it){
+ const c=it.card;
+ return `<button class="tile" data-uid="${esc(it.uid)}" aria-label="${esc(c.name)}, ${esc(c.set?.name)}">
+  ${it.qty>1?`<span class="qty">×${it.qty}</span>`:''}
+  ${c.img?`<img src="${esc(safeUrl(c.img))}" alt="" loading="lazy">`:`<div class="ph">${esc(c.name)}</div>`}
+  <span class="nm">${esc(c.name)}</span>
+  <span class="meta"><span>${esc(c.set?.name)} · ${esc(c.number)}</span><span class="price">${fmtP(unitPrice(it))}</span></span></button>`;
+}
+function render(){
+ // stats
+ const total=S.cards.reduce((s,i)=>s+usdValue(i),0);
+ $('#stValue').textContent=usd(total);
+ $('#stCards').textContent=S.cards.reduce((s,i)=>s+i.qty,0);
+ const top=sorted(S.cards,'value')[0];
+ $('#stTop').textContent=top&&unitPrice(top)?fmtP(unitPrice(top)):'—';
+ $('#stTop').title=top?top.card.name:'';
+ // theme chips
+ $('#themeChips').innerHTML=[['','All cards'],...S.themes.map(t=>[t,t])].map(([v,l])=>
+  `<button class="chip" data-theme="${esc(v)}" aria-pressed="${S.ui.theme===v}">${esc(l)}</button>`).join('');
+ // body
+ const body=$('#colBody');
+ if(!S.cards.length){
+  body.innerHTML=`<div class="empty">
+   <svg viewBox="0 0 120 120" aria-hidden="true"><rect x="22" y="14" width="64" height="90" rx="8" fill="#ffcb05" stroke="#16181d" stroke-width="4" transform="rotate(-8 54 59)"/>
+   <rect x="36" y="16" width="64" height="90" rx="8" fill="#d8342b" stroke="#16181d" stroke-width="4" transform="rotate(6 68 61)"/>
+   <circle cx="68" cy="61" r="16" fill="#fff" stroke="#16181d" stroke-width="4"/><path d="M52 61h32" stroke="#16181d" stroke-width="4"/><circle cx="68" cy="61" r="5" fill="#fff" stroke="#16181d" stroke-width="4"/></svg>
+   <h2>The binder is empty</h2><p class="hint">Snap a photo of a card and it'll show up here with its picture and price.</p>
+   <button class="btn red" data-go="add">Scan the first card</button></div>`;
+  return;
+ }
+ const term=$('#q').value.trim().toLowerCase();
+ let list=S.cards.filter(i=>!S.ui.theme||i.themes.includes(S.ui.theme));
+ if(term)list=list.filter(i=>[i.card.name,i.card.set?.name,i.card.rarity,...(i.card.types||[]),...i.themes].join(' ').toLowerCase().includes(term));
+ if(!list.length){body.innerHTML=`<p class="hint">No cards match.</p>`;return}
+ const groups=new Map();
+ for(const it of sorted(list,S.ui.sortBy))for(const k of groupKeys(it,S.ui.groupBy)){if(!groups.has(k))groups.set(k,[]);groups.get(k).push(it)}
+ const order=[...groups.entries()].sort((a,b)=>b[1].reduce((s,i)=>s+usdValue(i),0)-a[1].reduce((s,i)=>s+usdValue(i),0));
+ body.innerHTML=order.map(([k,items])=>{
+  const col=TYPE_COLORS[k];
+  const n=items.reduce((s,i)=>s+i.qty,0);
+  return `<section class="group"><div class="ghead">${S.ui.groupBy==='type'&&col?`<span class="dot" style="background:${col}"></span>`:''}
+   <h2>${esc(k)}</h2><span class="hint">${n} card${n>1?'s':''}</span><span class="sum">${usd(items.reduce((s,i)=>s+usdValue(i),0))}</span></div>
+   <div class="grid">${items.map(tileHTML).join('')}</div></section>`;
+ }).join('');
+}
+
+/* ---------- detail dialog ---------- */
+const dlg=$('#dlg');let cur=null;
+function openCard(uid){cur=S.cards.find(i=>i.uid===uid);if(!cur)return;drawDlg();dlg.showModal()}
+function drawDlg(){
+ const it=cur,c=it.card,vs=c.tcg?.variants||{};
+ const p=unitPrice(it);
+ const rows=Object.entries(vs).map(([k,v])=>`<tr class="${k===it.variant?'sel':''}"><td>${esc(VARIANT_NAMES[k]||k)}</td><td>${usd(v.low)}</td><td>${usd(v.mid)}</td><td>${usd(v.market)}</td><td>${usd(v.high)}</td></tr>`).join('');
+ const upd=c.tcg?.updated||c.cm?.updated;
+ dlg.innerHTML=`<div style="position:relative"><button class="x" data-act="close" aria-label="Close">×</button>
+ <div class="dlg">
+  ${c.imgL?`<img src="${esc(safeUrl(c.imgL))}" alt="${esc(c.name)} card">`:`<div class="ph">${esc(c.name)}</div>`}
+  <div>
+   <h2>${esc(c.name)}</h2>
+   <p class="sub">${esc(c.set?.name)} · #${esc(c.number)}${c.set?.total?' of '+esc(c.set.total):''} · ${esc(c.rarity||'—')}${c.hp?' · '+esc(c.hp)+' HP':''}</p>
+   <div>${(c.types||[]).map(t=>`<span class="ttype" style="background:${TYPE_COLORS[t]||'#777'}">${esc(t)}</span>`).join('')}</div>
+   <div class="sec"><span class="hint">Worth each${it.qty>1?` (you have ${it.qty}: ${p&&p.cur==='USD'?usd(p.n*it.qty):'—'} total)`:''}</span>
+    <div class="big">${fmtP(p)}</div>
+    <span class="hint">${upd?'Market data from '+esc(String(upd).slice(0,10).replace(/\//g,'-')):'No market date listed'} · checked ${new Date(it.priced).toLocaleString()}</span></div>
+   ${rows?`<div class="sec"><h3>TCGplayer prices (USD)</h3><div class="scroll"><table><thead><tr><th>Version</th><th>Low</th><th>Mid</th><th>Market</th><th>High</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <label class="f">Which version is yours?<select data-act="variant">${Object.keys(vs).map(k=>`<option value="${esc(k)}" ${k===it.variant?'selected':''}>${esc(VARIANT_NAMES[k]||k)}</option>`).join('')}</select></label></div>`:'<p class="hint">No TCGplayer prices listed for this card.</p>'}
+   ${c.cm?.trend!=null||c.cm?.avg!=null?`<div class="sec"><h3>Cardmarket (EUR)</h3><p style="margin:0">Trend ${eur(c.cm.trend)} · Avg sold ${eur(c.cm.avg)} · 30-day ${eur(c.cm.avg30)}</p></div>`:''}
+   <div class="sec"><h3>Your copy</h3>
+    <div class="row" style="align-items:center">
+     <div class="stepper" style="flex:none"><button data-act="minus" aria-label="One fewer">−</button><span>${it.qty}</span><button data-act="plus" aria-label="One more">+</button></div>
+     <label class="f">Condition<select data-act="cond">${CONDITIONS.map(x=>`<option ${x===it.cond?'selected':''}>${x}</option>`).join('')}</select></label>
+    </div></div>
+   <div class="sec"><h3>Themes</h3>
+    <div class="chips" style="margin:0">${S.themes.map(t=>`<button class="chip" data-act="theme" data-t="${esc(t)}" aria-pressed="${it.themes.includes(t)}">${esc(t)}</button>`).join('')}</div>
+    <form class="row" data-act="newtheme"><input type="text" name="t" placeholder="New theme, e.g. Water team" aria-label="New theme name" maxlength="30"><button class="btn ghost" type="submit">Add theme</button></form></div>
+   <div class="row sec">
+    <button class="btn ghost" data-act="refresh">Refresh price</button>
+    ${safeUrl(c.tcg?.url)?`<a class="btn ghost" style="text-decoration:none;text-align:center" href="${esc(c.tcg.url)}" target="_blank" rel="noopener">Open on TCGplayer</a>`:''}
+    <button class="btn ghost" data-act="remove" style="color:var(--bad)">Remove</button>
+   </div>
+  </div></div></div>`;
+}
+dlg.addEventListener('click',e=>{
+ if(e.target===dlg)return dlg.close();
+ const a=e.target.closest('[data-act]')?.dataset.act;if(!a||!cur)return;
+ if(a==='close')dlg.close();
+ if(a==='plus'){cur.qty++;save();drawDlg();render()}
+ if(a==='minus'&&cur.qty>1){cur.qty--;save();drawDlg();render()}
+ if(a==='theme'){const t=e.target.closest('[data-t]').dataset.t;cur.themes=cur.themes.includes(t)?cur.themes.filter(x=>x!==t):[...cur.themes,t];save();drawDlg();render()}
+ if(a==='remove'){
+  const b=e.target.closest('button');
+  if(b.dataset.sure){S.cards=S.cards.filter(i=>i!==cur);save();dlg.close();render();toast('Card removed')}
+  else{b.dataset.sure=1;b.textContent='Tap again to remove'}
+ }
+ if(a==='refresh')refreshPrices([cur]).then(()=>{drawDlg();render()});
+});
+dlg.addEventListener('change',e=>{
+ const a=e.target.dataset.act;if(!cur)return;
+ if(a==='variant'){cur.variant=e.target.value;save();drawDlg();render()}
+ if(a==='cond'){cur.cond=e.target.value;save()}
+});
+dlg.addEventListener('submit',e=>{
+ e.preventDefault();const t=new FormData(e.target).get('t')?.toString().trim();
+ if(!t)return;if(!S.themes.includes(t))S.themes.push(t);if(!cur.themes.includes(t))cur.themes.push(t);save();drawDlg();render();
+});
+
+/* ---------- price refresh ---------- */
+async function refreshPrices(items){
+ const pt=items.filter(i=>i.card.src==='ptcg'),dx=items.filter(i=>i.card.src==='dex');
+ let ok=0,fail=0;
+ for(let i=0;i<pt.length;i+=40){
+  const chunk=pt.slice(i,i+40);
+  try{
+   const fresh=await ptcgSearch('('+chunk.map(x=>`id:"${x.card.id}"`).join(' OR ')+')',250);
+   const byId=new Map(fresh.map(c=>[c.id,c]));
+   for(const it of chunk){const f=byId.get(it.card.id);if(f){it.card=f;it.priced=Date.now();if(!f.tcg.variants[it.variant])it.variant=pickVariant(f);ok++}else fail++}
+  }catch(e){fail+=chunk.length}
+ }
+ for(const it of dx){
+  try{const f=normDex(await getJSON(`https://api.tcgdex.net/v2/en/cards/${encodeURIComponent(it.card.id.slice(4))}`));it.card=f;it.priced=Date.now();ok++}catch(e){fail++}
+ }
+ save();toast(fail?`Updated ${ok}, couldn't reach ${fail} — try again later`:`Prices updated for ${ok} card${ok===1?'':'s'}`);
+}
+$('#refreshAll').addEventListener('click',async e=>{
+ if(!S.cards.length)return;const b=e.currentTarget;b.disabled=true;b.textContent='Refreshing…';
+ await refreshPrices(S.cards);b.disabled=false;b.textContent='Refresh prices';render();
+});
+
+/* ---------- results ---------- */
+let lastResults=[];
+function showResults(list,title,hint){
+ lastResults=list;
+ $('#resTitle').textContent=title;$('#resHint').textContent=hint;
+ $('#results').innerHTML=list.map((c,i)=>{
+  const v=c.tcg.variants[pickVariant(c)];const p=v?(v.market??v.mid):null;
+  return `<button class="tile" data-i="${i}" aria-label="Add ${esc(c.name)} from ${esc(c.set.name)}"><span class="add" aria-hidden="true">+</span>
+   ${c.img?`<img src="${esc(safeUrl(c.img))}" alt="" loading="lazy">`:`<div class="ph">${esc(c.name)}</div>`}
+   <span class="nm">${esc(c.name)}</span><span class="meta"><span>${esc(c.set.name)} · ${esc(c.number)}${c.set.total?'/'+esc(c.set.total):''}</span><span class="price">${p!=null?usd(p):c.cm.trend!=null?eur(c.cm.trend):'—'}</span></span></button>`;
+ }).join('');
+}
+$('#results').addEventListener('click',e=>{const t=e.target.closest('[data-i]');if(t)addCard(lastResults[+t.dataset.i])});
+
+$('#manual').addEventListener('submit',async e=>{
+ e.preventDefault();const n=$('#mName').value.trim(),num=$('#mNum').value.trim();
+ if(!n)return $('#mName').focus();
+ showResults([],'Searching…','Looking up '+n+'…');
+ try{const r=await search(n,num);showResults(r,r.length?`${r.length} match${r.length>1?'es':''} for “${n}”`:'No matches',r.length?'Tap the card that looks exactly like yours. Check the set symbol and number.':'Check the spelling, or leave the number blank.')}
+ catch(err){showResults([],'Could not reach the card database','Check your internet connection and try again.')}
+});
+
+/* ---------- scanning (OCR) ---------- */
+let tessP=null;
+const loadTess=()=>tessP||(tessP=new Promise((res,rej)=>{const s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';s.onload=()=>res(window.Tesseract);s.onerror=()=>{tessP=null;rej(new Error('ocr load'))};document.head.appendChild(s)}));
+function prep(img,crop){
+ const [sx,sy,sw,sh]=crop||[0,0,img.naturalWidth,img.naturalHeight];
+ const scale=Math.min(2.5,1800/sw);const cv=document.createElement('canvas');
+ cv.width=Math.round(sw*scale);cv.height=Math.round(sh*scale);
+ const g=cv.getContext('2d');g.filter='grayscale(1) contrast(1.5)';g.drawImage(img,sx,sy,sw,sh,0,0,cv.width,cv.height);return cv;
+}
+const STOP=new Set('basic stage evolves from weakness resistance retreat cost pokemon pokémon trainer energy item supporter stadium tool illus ability attack rule damage your opponent opponents active bench this card each turn when the and for with that you may put into hand deck discard pile flip coin heads tails does more less than ex gx vmax vstar tera prize cards take'.split(' '));
+function parseOCR(text){
+ const num=text.match(/\b(\d{1,3})\s*\/\s*(\d{2,3})\b/);
+ const promo=text.match(/\b(SWSH|SM|XY|BW|SVP?)\s?(\d{2,3})\b/i);
+ const lines=text.split('\n').map(l=>l.trim()).filter(Boolean);
+ const words=[];
+ for(const l of lines.slice(0,6))for(const w of l.split(/[^A-Za-zÀ-ÿ'.-]+/)){const lw=w.toLowerCase().replace(/[.'-]+$/,'');if(lw.length>=3&&!STOP.has(lw)&&!words.includes(lw))words.push(lw)}
+ return{num:num?num[1].replace(/^0+(?=\d)/,''):promo?promo[1].toUpperCase()+promo[2]:'',total:num?+num[2]:null,words:words.slice(0,6)};
+}
+async function scanFile(file){
+ if(!file||!file.type.startsWith('image/'))return toast('Please choose a photo');
+ const url=URL.createObjectURL(file);
+ const drop=$('#drop');drop.querySelector('img')?.remove();
+ const im=new Image();im.src=url;im.alt='Your photo';drop.prepend(im);
+ await im.decode().catch(()=>{});
+ $('#scanState').hidden=false;$('#ocrText').hidden=true;
+ const bar=$('#barI'),msg=$('#scanMsg');const step=(p,m)=>{bar.style.width=p+'%';msg.textContent=m};
+ step(5,'Loading the card reader (first time takes a few seconds)…');
+ let T;try{T=await loadTess()}catch(e){step(0,'Could not load the card reader. Use the search box instead.');return}
+ let text='';
+ try{
+  const w=await T.createWorker('eng',1,{logger:m=>{if(m.status==='recognizing text')step(30+Math.round(m.progress*50),'Reading the card…');else if(m.progress!=null)step(5+Math.round(m.progress*25),'Getting ready…')}});
+  text=(await w.recognize(prep(im))).data.text;
+  let info=parseOCR(text);
+  if(!info.num){ // second look at the bottom strip for the card number
+   step(82,'Looking for the card number…');
+   const h=im.naturalHeight;text+='\n'+(await w.recognize(prep(im,[0,Math.round(h*.82),im.naturalWidth,Math.round(h*.18)]))).data.text;
+  }
+  await w.terminate();
+ }catch(e){step(0,'The card reader hit a snag. Try another photo or search by name.');return}
+ const info=parseOCR(text);
+ $('#ocrText').hidden=false;$('#ocrText').textContent='Read: '+(info.words.join(', ')||'no name found')+(info.num?` · number ${info.num}${info.total?'/'+info.total:''}`:'');
+ if(!info.words.length&&!info.num){step(100,'Couldn\'t read that one. Try brighter light, or search by name.');showResults([],'No matches','');return}
+ step(88,'Finding matching cards…');
+ let found=[];
+ try{
+  const nameOr=info.words.length?'('+info.words.map(w=>`name:${w.replace(/[^a-zà-ÿ]/g,'')}*`).join(' OR ')+')':'';
+  if(info.num)found=await ptcgSearch([nameOr,`number:${info.num}`].filter(Boolean).join(' '),60);
+  if(!found.length&&nameOr)found=await ptcgSearch(nameOr,60);
+  if(info.total)found.sort((a,b)=>(b.set.total===info.total)-(a.set.total===info.total));
+ }catch(e){
+  try{for(const w of info.words){found=await dexSearch(w,info.num);if(found.length)break}}catch(e2){}
+ }
+ if(!found.length&&info.words.length){$('#mName').value=info.words[0];$('#mNum').value=info.num}
+ step(100,found.length?'Done! Pick your card on the right.':'No exact match. Edit the search box below and try again.');
+ showResults(found.slice(0,36),found.length?`Is it one of these?`:'No matches',found.length?'Best matches first. Compare the artwork, set symbol and number, then tap yours.':'');
+ if(found.length&&innerWidth<760)$('#resTitle').scrollIntoView({behavior:'smooth'});
+}
+$('#file').addEventListener('change',e=>{scanFile(e.target.files[0]);e.target.value=''});
+const drop=$('#drop');
+['dragenter','dragover'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.add('over')}));
+['dragleave','drop'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.remove('over')}));
+drop.addEventListener('drop',e=>scanFile(e.dataTransfer.files[0]));
+
+/* ---------- tabs, controls ---------- */
+function go(v){
+ for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-selected',b.dataset.v===v);
+ $('#vCol').hidden=v!=='col';$('#vAdd').hidden=v!=='add';
+ if(location.hash!=='#'+(v==='add'?'scan':'binder'))history.replaceState(null,'','#'+(v==='add'?'scan':'binder'));
+}
+document.querySelector('nav').addEventListener('click',e=>{const b=e.target.closest('button');if(b)go(b.dataset.v)});
+document.addEventListener('click',e=>{const g=e.target.closest('[data-go]');if(g)go(g.dataset.go)});
+$('#colBody').addEventListener('click',e=>{const t=e.target.closest('.tile');if(t)openCard(t.dataset.uid)});
+$('#themeChips').addEventListener('click',e=>{const c=e.target.closest('[data-theme]');if(!c)return;S.ui.theme=c.dataset.theme;save();render()});
+$('#q').addEventListener('input',render);
+$('#groupBy').value=S.ui.groupBy;$('#sortBy').value=S.ui.sortBy;
+$('#groupBy').addEventListener('change',e=>{S.ui.groupBy=e.target.value;save();render()});
+$('#sortBy').addEventListener('change',e=>{S.ui.sortBy=e.target.value;save();render()});
+$('#apiKey').value=S.apiKey||'';
+$('#apiKey').addEventListener('change',e=>{S.apiKey=e.target.value.trim();save();toast('API key saved')});
+
+$('#exportBtn').addEventListener('click',()=>{
+ const blob=new Blob([JSON.stringify(S,null,1)],{type:'application/json'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`card-binder-backup-${new Date().toLocaleDateString('en-CA')}.json`;a.click();
+ setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+});
+$('#importFile').addEventListener('change',async e=>{
+ const f=e.target.files[0];if(!f)return;
+ try{const d=JSON.parse(await f.text());if(!Array.isArray(d.cards))throw 0;S={...S,...d};save();render();toast(`Restored ${d.cards.length} cards`)}
+ catch(err){toast('That file is not a Card Binder backup')}
+ e.target.value='';
+});
+
+go(location.hash==='#scan'?'add':'col');
+render();
+}
+</script>
+</body>
+</html>
