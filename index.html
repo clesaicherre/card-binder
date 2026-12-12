@@ -93,6 +93,18 @@ label.f{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
 .ocr{font-size:13px;color:var(--mute);white-space:pre-wrap;max-height:90px;overflow:auto;background:var(--bg);padding:8px;border-radius:8px}
 .results .tile .add{position:absolute;right:6px;top:6px;background:var(--yel);color:#16181d;border:2px solid #16181d;border-radius:50%;width:36px;height:36px;font-weight:700;font-size:20px;line-height:1;display:grid;place-items:center}
 .status{font-weight:500;margin:0}
+.pagebox{border:2px dashed var(--line);border-radius:14px;padding:12px 14px;display:grid;gap:8px}
+.pagebox h3{margin:0;font-size:17px}.pagebox .hint{margin:0}
+.pagebox select{font:inherit;min-height:44px}
+.pockets{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px;margin-bottom:14px}
+.pocket{display:grid;grid-template-columns:64px 64px minmax(0,1fr);gap:8px;align-items:start;border:2px solid var(--line);border-radius:12px;padding:8px}
+.pocket img{width:64px;aspect-ratio:63/88;object-fit:cover;border-radius:6px;background:var(--line)}
+.pocket.off{opacity:.5}.pocket.added{border-color:#3ddc84}
+.pocket .pm{display:grid;gap:4px;font-size:13px;color:var(--mute)}
+.pocket .pm b{color:var(--ink);font-size:14px}
+.pocket label{display:flex;gap:6px;align-items:center;color:var(--ink);min-height:32px}
+.pocket input[type=checkbox]{width:20px;height:20px}
+.pocket select{font:inherit;font-size:13px;max-width:100%;min-height:36px}
 .camc{text-align:center}
 .cam{position:relative;display:inline-block;line-height:0;max-width:100%;border-radius:14px;overflow:hidden;background:#000}
 .cam video{display:block;max-width:100%;max-height:62vh;width:auto;height:auto}
@@ -217,6 +229,16 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
      </div>
     </div>
     <p class="status" id="camMsg" aria-live="polite">Hold each card up to the camera and it's read on the spot. No photo needed.</p>
+    <div class="pagebox">
+     <h3>Scan a whole binder page</h3>
+     <p class="hint">Open the binder flat and take one photo of a page, phone held upright, with the pockets filling the picture. Tilt it a little if the sleeves shine. Each card is read in turn; you check them before they're added.</p>
+     <div class="row">
+      <label class="f" style="flex:1 1 150px">Pockets on the page<select id="pageLayout"><option value="3x3">9 pockets (3 × 3)</option><option value="2x2">4 pockets (2 × 2)</option><option value="4x3">12 pockets (4 across × 3)</option></select></label>
+      <label class="btn" for="pageFile" id="pageBtn" style="display:grid;place-items:center;cursor:pointer">Photo of a page</label>
+      <input type="file" id="pageFile" accept="image/*" hidden>
+     </div>
+     <p class="status" id="pageMsg" aria-live="polite" hidden></p>
+    </div>
     <details><summary>Use a photo instead</summary>
     <label class="drop" id="drop" for="file">
      <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="4"/></svg>
@@ -243,6 +265,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
     <h2 id="resTitle">Matches</h2>
     <p class="hint" id="resHint">Scan or search and the matching cards appear here. Tap the one that looks exactly like yours to add it.</p>
     <div class="grid results" id="results"></div>
+    <div id="pageRes" hidden></div>
    </div>
   </div>
  </section>
@@ -503,7 +526,7 @@ $('#refreshAll').addEventListener('click',async e=>{
 /* ---------- results ---------- */
 let lastResults=[];
 function showResults(list,title,hint){
- lastResults=list;
+ lastResults=list;$('#results').hidden=false;$('#pageRes').hidden=true;
  $('#resTitle').textContent=title;$('#resHint').textContent=hint;
  $('#results').innerHTML=list.map((c,i)=>{
   const v=c.tcg.variants[pickVariant(c)];const p=v?(v.market??v.mid):null;
@@ -531,7 +554,7 @@ function prep(img,crop){
  cv.width=Math.round(sw*scale);cv.height=Math.round(sh*scale);
  const g=cv.getContext('2d');g.filter='grayscale(1) contrast(1.5)';g.drawImage(img,sx,sy,sw,sh,0,0,cv.width,cv.height);return cv;
 }
-const STOP=new Set('basic stage evolves from weakness resistance retreat cost pokemon pokémon trainer energy item supporter stadium tool illus ability evoives evolve dynamax gigantamax tera attack rule damage your opponent opponents active bench this card each turn when the and for with that you may put into hand deck discard pile flip coin heads tails does more less than ex gx vmax vstar tera prize cards take'.split(' '));
+const STOP=new Set('basic stage evolves from weakness resistance retreat cost pokemon pokémon trainer energy item supporter stadium tool illus ability evoives evolve dynamax gigantamax tera attack rule damage your opponent opponents active bench this card each turn when the and for with that you may put into hand deck discard pile flip coin heads tails does more less than ex gx vmax vstar tera prize cards take game freak nintendo creatures wizards length weight mouse knocked counters during next special condition'.split(' '));
 let validTotals=null; // printed set sizes, used to reject misread numbers
 getSets().then(m=>{validTotals=new Set([...m.values()].map(s=>s.cardCount?.official).filter(Boolean))}).catch(()=>{});
 function parseNum(text){
@@ -635,6 +658,84 @@ async function readPhoto(im){
   return await readCard(c,[]);
  }finally{G=liveG;busy=false}
 }
+/* ---------- binder page: one photo, every pocket ---------- */
+const LAYOUTS={'3x3':[3,3],'2x2':[2,2],'4x3':[4,3]};
+let pageItems=[],pageRunning=false;
+const priceOf=c=>{const v=c.tcg.variants[pickVariant(c)],p=v?(v.market??v.mid):null;return p!=null?usd(p):c.cm.trend!=null?eur(c.cm.trend):'No price'};
+function renderPage(){
+ const N=pageItems.length,done=pageItems.filter(i=>i.list).length,found=pageItems.filter(i=>i.list?.length).length;
+ const on=pageItems.filter(i=>i.on&&!i.added).length;
+ $('#results').hidden=true;$('#pageRes').hidden=false;
+ $('#resTitle').textContent=done<N?`Binder page: reading ${done+1} of ${N}…`:`Binder page: ${found} of ${N} cards found`;
+ $('#resHint').textContent='Your card is on the left, our match next to it. Wrong match? Pick another from its list, or untick it.';
+ $('#pageRes').innerHTML='<div class="pockets">'+pageItems.map((it,i)=>{
+  const yours=`<img src="${it.thumb}" alt="Pocket ${i+1} in your photo">`;
+  if(!it.list)return `<div class="pocket off">${yours}<div class="ph" style="width:64px"></div><div class="pm"><b>Pocket ${i+1}</b>${i===done?'Reading…':'Waiting…'}</div></div>`;
+  if(!it.list.length)return `<div class="pocket off">${yours}<div class="ph" style="width:64px"></div><div class="pm"><b>Pocket ${i+1}</b>${it.empty?'Looks empty.':"Couldn't read this one. Search for it by name above."}</div></div>`;
+  const c=it.list[it.sel];
+  return `<div class="pocket${it.on||it.unsure?'':' off'}${it.added?' added':''}">${yours}${c.img?`<img src="${esc(safeUrl(c.img))}" alt="">`:'<div class="ph"></div>'}
+   <div class="pm"><label><input type="checkbox" data-on="${i}" ${it.on?'checked':''} ${it.added?'disabled':''}><b>${esc(c.name)}</b></label>
+   <span>${esc(c.set.name)} · ${esc(c.number)}${c.set.total?'/'+esc(c.set.total):''} · ${esc(priceOf(c))}</span>
+   ${it.unsure&&!it.added?'<span style="color:var(--red);font-weight:600">Not sure: compare the pictures, then tick it if it\'s right.</span>':''}
+   ${it.added?'<span>Added ✓</span>':it.list.length>1?`<select data-sel="${i}" aria-label="Other matches for pocket ${i+1}">${it.list.map((x,j)=>`<option value="${j}"${j===it.sel?' selected':''}>${esc(x.name)} · ${esc(x.set.name)} ${esc(x.number)}</option>`).join('')}</select>`:''}</div></div>`;
+ }).join('')+'</div>'+(done===N&&found?`<button class="btn" id="pageAdd"${on?'':' disabled'}>${on?`Add ${on} card${on>1?'s':''} to the binder`:'All added'}</button>`:'');
+}
+$('#pageRes').addEventListener('change',e=>{
+ const t=e.target;
+ if(t.dataset.on!=null)pageItems[+t.dataset.on].on=t.checked;
+ if(t.dataset.sel!=null)pageItems[+t.dataset.sel].sel=+t.value;
+ renderPage();
+});
+$('#pageRes').addEventListener('click',e=>{
+ if(e.target.id!=='pageAdd')return;
+ const todo=pageItems.filter(i=>i.on&&!i.added&&i.list?.length);
+ for(const it of todo){addCard(it.list[it.sel]);it.added=true}
+ renderPage();toast(`Added ${todo.length} card${todo.length>1?'s':''} to the binder`);
+});
+async function scanPage(file){
+ if(!file||!file.type.startsWith('image/'))return toast('Please choose a photo');
+ if(pageRunning)return toast('Still reading the last page');
+ const [cols,rows]=LAYOUTS[$('#pageLayout').value]||[3,3],msg=$('#pageMsg');
+ msg.hidden=false;msg.textContent='Opening the photo…';stopCam();
+ const im=new Image();im.src=URL.createObjectURL(file);
+ try{await im.decode()}catch(e){return msg.textContent='Could not open that photo. Try another one.'}
+ // full resolution matters here: each card is only a slice of the photo
+ const k=Math.min(1,4400/Math.max(im.naturalWidth,im.naturalHeight)),cv=document.createElement('canvas');
+ cv.width=Math.round(im.naturalWidth*k);cv.height=Math.round(im.naturalHeight*k);cv.getContext('2d').drawImage(im,0,0,cv.width,cv.height);
+ // the pockets: a card-shaped grid centred in the photo
+ const W=cv.width,H=cv.height;let gw=W*.98,gh=gw*rows*88/(cols*63);if(gh>H*.98){gh=H*.98;gw=gh*cols*63/(rows*88)}
+ const gx=(W-gw)/2,gy=(H-gh)/2,cw=gw/cols,ch=gh/rows;
+ pageItems=[];
+ for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+  const cell={x:gx+c*cw,y:gy+r*ch,w:cw,h:ch},t=document.createElement('canvas');t.width=128;t.height=179;
+  const tx=t.getContext('2d');tx.drawImage(cv,cell.x,cell.y,cell.w,cell.h,0,0,128,179);
+  // an empty pocket is nearly one flat colour; a card never is
+  const px=tx.getImageData(16,16,96,147).data;let sum=0,sq=0;
+  for(let j=0;j<px.length;j+=4){const l=(px[j]+px[j+1]+px[j+2])/3;sum+=l;sq+=l*l}
+  const cnt=px.length/4,sd=Math.sqrt(sq/cnt-(sum/cnt)**2);
+  pageItems.push({cell,thumb:t.toDataURL('image/jpeg',.7),list:null,sel:0,on:false,empty:sd<14});
+ }
+ renderPage();if(innerWidth<760)$('#resTitle').scrollIntoView({behavior:'smooth'});
+ msg.textContent='Loading the card reader (first time takes a few seconds)…';
+ try{await getWorker()}catch(e){return msg.textContent='Could not load the card reader. Check the connection.'}
+ pageRunning=true;$('#pageBtn').style.pointerEvents='none';
+ while(busy)await new Promise(r=>setTimeout(r,50));
+ busy=true;const liveG=G;
+ try{
+  for(const [i,it] of pageItems.entries()){
+   msg.textContent=`Reading card ${i+1} of ${pageItems.length}…`;
+   if(it.empty){it.list=[];renderPage();continue}
+   G=it.cell;let list=[],sure=false;
+   try{const r=await readCard(cv,[]),named=r.m.filter(c=>r.words.some(w=>c.name.toLowerCase().includes(w)));list=[...named,...r.m.filter(c=>!named.includes(c))].slice(0,10);sure=named.length>0}
+   catch(e){console.warn(e)}
+   // ticked only when the name read agrees: a misread number alone can point at the wrong card
+   it.list=list;it.on=sure;it.unsure=list.length>0&&!sure;renderPage();
+  }
+  const f=pageItems.filter(i=>i.list.length).length,u=pageItems.filter(i=>i.unsure).length;
+  msg.textContent=f?`Done: found ${f} of ${pageItems.length}${u?` (${u} to double-check)`:''}. Check them in the list, then tap Add.`:"Couldn't read the cards in that photo. Try a closer, brighter photo with less glare.";
+ }finally{G=liveG;busy=false;pageRunning=false;$('#pageBtn').style.pointerEvents=''}
+}
+$('#pageFile').addEventListener('change',e=>{scanPage(e.target.files[0]);e.target.value=''});
 $('#file').addEventListener('change',e=>{scanFile(e.target.files[0]);e.target.value=''});
 const drop=$('#drop');
 ['dragenter','dragover'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.add('over')}));
