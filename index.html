@@ -100,6 +100,10 @@ label.f{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
 .guide::before,.guide::after{content:"";position:absolute;left:4%;right:4%;height:13%;border:2px dashed rgba(255,255,255,.55);border-radius:6px}
 .guide::before{top:2%}.guide::after{bottom:2%}
 .guide.ok{border-color:#3ddc84}
+.guide.snap{border-color:#fff;animation:pulse .8s ease-in-out infinite alternate}
+@keyframes pulse{to{border-color:var(--yel)}}
+.cam{cursor:pointer}
+.snapbtn{width:100%;margin-top:10px}
 .found{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:12px;align-items:center;background:var(--bg);border:2px solid var(--line);border-radius:14px;padding:10px;margin-top:10px}
 .found img{width:64px;aspect-ratio:63/88;object-fit:cover;border-radius:6px;background:var(--line)}
 .fInfo{display:grid;gap:2px}.fInfo b{font-size:17px}
@@ -205,6 +209,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
       <div class="fInfo"><b id="fName"></b><span class="hint" id="fMeta"></span><span class="price" id="fPrice"></span></div>
       <div class="fBtns"><button class="btn" id="fAdd">Add</button><button class="btn ghost" id="fNo">Not it</button></div>
      </div>
+     <button class="btn red snapbtn" id="snap">Scan this card</button>
      <div class="row camctl">
       <label class="tog"><input type="checkbox" id="autoAdd"> Add automatically</label>
       <button class="btn ghost" id="torch" hidden>Light</button>
@@ -328,7 +333,7 @@ async function findCards({names=[],num='',total=null,limit=24}){
  if(num)c=c.filter(x=>normNum(x.localId)===normNum(num));
  if(total){const t=c.filter(x=>sets.get(setIdOf(x))?.cardCount?.official===total);if(t.length||!num)c=t} // by name: set size must match
  const lw=names.map(n=>n.toLowerCase());
- const hit=x=>lw.some(w=>x.name.toLowerCase().includes(w));
+ const hit=x=>Math.max(0,...lw.filter(w=>x.name.toLowerCase().includes(w)).map(w=>w.length)); // longest name match first ("umbreon vmax" over "umbreon")
  c.sort((a,b)=>(hit(b)-hit(a))||(!!b.image-!!a.image)||((sets.get(setIdOf(b))?.i??0)-(sets.get(setIdOf(a))?.i??0)));
  const full=await Promise.all(c.slice(0,limit).map(x=>dexCard(x.id).catch(()=>null)));
  return full.filter(Boolean);
@@ -526,7 +531,7 @@ function prep(img,crop){
  cv.width=Math.round(sw*scale);cv.height=Math.round(sh*scale);
  const g=cv.getContext('2d');g.filter='grayscale(1) contrast(1.5)';g.drawImage(img,sx,sy,sw,sh,0,0,cv.width,cv.height);return cv;
 }
-const STOP=new Set('basic stage evolves from weakness resistance retreat cost pokemon pokémon trainer energy item supporter stadium tool illus ability attack rule damage your opponent opponents active bench this card each turn when the and for with that you may put into hand deck discard pile flip coin heads tails does more less than ex gx vmax vstar tera prize cards take'.split(' '));
+const STOP=new Set('basic stage evolves from weakness resistance retreat cost pokemon pokémon trainer energy item supporter stadium tool illus ability evoives evolve dynamax gigantamax tera attack rule damage your opponent opponents active bench this card each turn when the and for with that you may put into hand deck discard pile flip coin heads tails does more less than ex gx vmax vstar tera prize cards take'.split(' '));
 let validTotals=null; // printed set sizes, used to reject misread numbers
 getSets().then(m=>{validTotals=new Set([...m.values()].map(s=>s.cardCount?.official).filter(Boolean))}).catch(()=>{});
 function parseNum(text){
@@ -557,12 +562,12 @@ function parseOCR(text){
 }
 /* Look up a scanned card: number + set size is the strongest clue; the name breaks ties. */
 const lookCache=new Map();
-async function lookup(num,total,words){
- const ck=num+'/'+total+'|'+words.join(',');if(lookCache.has(ck))return lookCache.get(ck);
+async function lookup(num,total,words,many=24){
+ const ck=num+'/'+total+'|'+words.join(',')+'|'+many;if(lookCache.has(ck))return lookCache.get(ck);
  let r=[];
  if(num)r=await findCards({names:words,num,total,limit:12});
  else if(total&&words.length)r=await findCards({names:words,total,limit:12});
- if(!r.length&&words.length&&!total)r=await findCards({names:words,limit:24});
+ if(!r.length&&words.length&&!total)r=await findCards({names:words,limit:many});
  lookCache.set(ck,r);return r;
 }
 async function scanFile(file){
@@ -666,8 +671,53 @@ async function tick(){
  if(!busy&&!pending&&!document.hidden){busy=true;try{await readFrame()}catch(e){console.warn(e)}busy=false}
  if(loopOn)setTimeout(tick,300);
 }
+/* Tap to scan: freeze the current frame and give it the thorough read (every setup, both corners, the name). */
+let forcing=false;
+async function forceScan(){
+ if(!stream||!worker||!G||forcing)return;
+ forcing=true;pending=null;
+ const btn=$('#snap'),g=$('#guide');btn.disabled=true;g.classList.add('snap');
+ camMsg('Taking a close look at this card…');
+ while(busy)await new Promise(r=>setTimeout(r,50)); // let the frame in progress finish
+ busy=true;
+ try{
+  const v=$('#cam'),snap=document.createElement('canvas');
+  snap.width=v.videoWidth;snap.height=v.videoHeight;snap.getContext('2d').drawImage(v,0,0);
+  let n=null;
+  for(const[f,W,psm,y0,y1]of NUM_MODES){
+   await worker.setParameters({tessedit_pageseg_mode:psm});
+   for(const side of [[0,.55],[.45,1]]){n=parseNum((await worker.recognize(strip(snap,y0,y1,...side,f,W))).data.text);if(n)break}
+   if(n)break;
+  }
+  await worker.setParameters({tessedit_pageseg_mode:'11'});
+  let top=(await worker.recognize(strip(snap,0,.18))).data.text,words=parseOCR(top).words;
+  if(!words.length){await worker.setParameters({tessedit_pageseg_mode:'6'});top+='\n'+(await worker.recognize(strip(snap,0,.18,0,1,'none'))).data.text;words=parseOCR(top).words}
+  // the card's kind, from what's printed around the name (the reader often garbles "VMAX", but "Dynamax" gives it away)
+  const SUFFIX=[['VMAX',/\bv\s?m?a?x\b|dynamax/i],['VSTAR',/vstar|v\s?star|star power/i],['GX',/\bgx\b/i],['ex',/\bex\b|\btera\b/],['V',/\bV\b/]].filter(([,re])=>re.test(top)).map(([x])=>x);
+  const named=l=>l.filter(c=>words.some(w=>c.name.toLowerCase().includes(w)));
+  let m=[];
+  if(n){
+   m=await lookup(n.num,n.total,words);
+   if(words.length&&!named(m).length){const byName=named(await lookup('',n.total,words));if(byName.length)m=byName}
+  }
+  if(!m.length&&words.length){
+   // "VMAX", "ex"... printed beside the name narrows it: search "umbreon vmax" as well as "umbreon"
+   m=await lookup('',null,SUFFIX.length&&words[0]?[words[0]+' '+SUFFIX[0].toLowerCase(),...words]:words,48);
+  }
+  if(!m.length){
+   if(words[0]){$('#mName').value=words[0]}
+   return camMsg("Still couldn't read this card. Try more light or less glare, or type its name in the search below.");
+  }
+  const hits=named(m),card=hits[0]||m[0];
+  const what=n?`number ${n.num}/${n.total}`:`the name “${card.name}”`;
+  showResults(m,m.length>1?'Is it one of these?':'Match',`Read ${what}. Tap the exact card if the one under the camera isn't right.`);
+  pending={card,key:n?n.num+'/'+n.total:'name:'+(words[0]||'')};showFound(card,false);
+  camMsg(m.length>1?'Is this the card? If not, tap Not it and pick from the matches.':'Is this the card?');
+ }catch(e){camMsg('Could not reach the card database. Check the connection.')}
+ finally{busy=false;forcing=false;btn.disabled=false;g.classList.remove('snap')}
+}
 let nameKey='';
-const camIdle=()=>camMsg('Hold a card inside the frame: name in the top box, number in the bottom box.');
+const camIdle=()=>camMsg('Hold a card inside the frame: name in the top box, number in the bottom box. Not picking it up? Tap the picture.');
 async function readFrame(){
  const v=$('#cam');if(!v.videoWidth||!G)return;
  const n=await readNumber(v);
@@ -718,9 +768,15 @@ function showFound(c,done){
  $('#fAdd').hidden=$('#fNo').hidden=done;$('#found').hidden=false;
 }
 $('#camStart').addEventListener('click',startCam);
+$('#snap').addEventListener('click',forceScan);
+document.querySelector('.cam').addEventListener('click',forceScan);
 $('#camStop').addEventListener('click',stopCam);
 $('#fAdd').addEventListener('click',()=>{if(!pending)return;addCard(pending.card);addedKey=pending.key;showFound(pending.card,true);pending=null;camMsg('Added! Show the next card.')});
-$('#fNo').addEventListener('click',()=>{if(!pending)return;addedKey=pending.key;pending=null;$('#found').hidden=true;camMsg('Skipped. Pick it from the matches, or search by name below.')});
+$('#fNo').addEventListener('click',()=>{
+ if(!pending)return;addedKey=pending.key;pending=null;$('#found').hidden=true;
+ const more=lastResults.length>0;camMsg(more?'Skipped. Pick your card from the matches.':'Skipped. Try another tap, or search by name below.');
+ if(more)$('#resTitle').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+});
 $('#torch').addEventListener('click',async e=>{
  const tr=stream?.getVideoTracks()[0];if(!tr)return;const on=e.currentTarget.getAttribute('aria-pressed')!=='true';
  try{await tr.applyConstraints({advanced:[{torch:on}]});e.currentTarget.setAttribute('aria-pressed',on);e.currentTarget.textContent=on?'Light off':'Light'}catch(err){}
