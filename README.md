@@ -4,7 +4,7 @@ A small web app for scanning, organizing and price-checking Pokémon trading car
 
 Live at: https://clesaicherre.github.io/card-binder/
 
-- **Scan & add:** take a photo of a card. The app reads its name and number, then shows matching cards to pick from. You can also search by name.
+- **Scan & add:** tap "Start scanner" and hold cards up to the camera. Each card is read live (name and number) and matched, with an optional "Add automatically" mode for fast bulk scanning. You can also use a photo or search by name.
 - **Collection:** card pictures, grouped by type, set, rarity, category or your own themes.
 - **Prices:** TCGplayer (USD) and Cardmarket (EUR) prices from the Pokémon TCG API, with TCGdex as a backup.
 

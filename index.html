@@ -12,6 +12,7 @@
 --bg:light-dark(#f6f6f4,#121316);--card:light-dark(#fff,#1c1e23);--ink:light-dark(#16181d,#eef0f3);--mute:light-dark(#5d6470,#a3a9b4);
 --line:light-dark(#e2e3e6,#2c2f36);--red:#d8342b;--red2:#a82219;--yel:#ffcb05;--good:#1f9d55;--bad:#c8372d}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
 h1,h2,h3{font-family:Fredoka,Inter,sans-serif;line-height:1.1;margin:0}
 button,input,select{font:inherit;color:inherit}
@@ -84,7 +85,22 @@ label.f{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
 .row>.btn{flex:0 0 auto}
 .ocr{font-size:13px;color:var(--mute);white-space:pre-wrap;max-height:90px;overflow:auto;background:var(--bg);padding:8px;border-radius:8px}
 .results .tile .add{position:absolute;right:6px;top:6px;background:var(--yel);color:#16181d;border:2px solid #16181d;border-radius:50%;width:36px;height:36px;font-weight:700;font-size:20px;line-height:1;display:grid;place-items:center}
-.status{font-weight:500}
+.status{font-weight:500;margin:0}
+.camc{text-align:center}
+.cam{position:relative;display:inline-block;line-height:0;max-width:100%;border-radius:14px;overflow:hidden;background:#000}
+.cam video{display:block;max-width:100%;max-height:62vh;width:auto;height:auto}
+.guide{position:absolute;border:3px solid var(--yel);border-radius:12px;box-shadow:0 0 0 9999px rgba(0,0,0,.45);transition:border-color .2s}
+.guide::before,.guide::after{content:"";position:absolute;left:4%;right:4%;height:13%;border:2px dashed rgba(255,255,255,.55);border-radius:6px}
+.guide::before{top:2%}.guide::after{bottom:2%}
+.guide.ok{border-color:#3ddc84}
+.found{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:12px;align-items:center;background:var(--bg);border:2px solid var(--line);border-radius:14px;padding:10px;margin-top:10px}
+.found img{width:64px;aspect-ratio:63/88;object-fit:cover;border-radius:6px;background:var(--line)}
+.fInfo{display:grid;gap:2px}.fInfo b{font-size:17px}
+.fBtns{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.found.done{border-color:var(--good)}
+.camctl{margin-top:10px;align-items:center}
+.tog{display:flex;align-items:center;gap:8px;min-height:44px;font-weight:500}
+.tog input{width:22px;height:22px;accent-color:var(--red)}
 
 dialog{border:0;border-radius:20px;padding:0;max-width:880px;width:calc(100% - 24px);background:var(--card);color:var(--ink)}
 dialog::backdrop{background:rgba(10,10,14,.6)}
@@ -163,6 +179,22 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
   <div class="scan">
    <div class="panel">
     <h2>Scan a card</h2>
+    <button class="btn red" id="camStart">Start scanner</button>
+    <div id="camWrap" hidden>
+     <div class="camc"><div class="cam"><video id="cam" playsinline muted autoplay></video><div class="guide" id="guide"></div></div></div>
+     <div class="found" id="found" hidden>
+      <img id="fImg" alt="">
+      <div class="fInfo"><b id="fName"></b><span class="hint" id="fMeta"></span><span class="price" id="fPrice"></span></div>
+      <div class="fBtns"><button class="btn" id="fAdd">Add</button><button class="btn ghost" id="fNo">Not it</button></div>
+     </div>
+     <div class="row camctl">
+      <label class="tog"><input type="checkbox" id="autoAdd"> Add automatically</label>
+      <button class="btn ghost" id="torch" hidden>Light</button>
+      <button class="btn ghost" id="camStop">Stop scanner</button>
+     </div>
+    </div>
+    <p class="status" id="camMsg" aria-live="polite">Hold each card up to the camera and it's read on the spot. No photo needed.</p>
+    <details><summary>Use a photo instead</summary>
     <label class="drop" id="drop" for="file">
      <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="4"/></svg>
      <b>Take a photo or choose one</b>
@@ -174,6 +206,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
      <p class="status" id="scanMsg"></p>
      <div class="ocr" id="ocrText" hidden></div>
     </div>
+    </details>
     <hr style="border:0;border-top:2px solid var(--line);width:100%">
     <h2>Or look it up</h2>
     <form id="manual" class="row">
@@ -523,10 +556,104 @@ const drop=$('#drop');
 ['dragleave','drop'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.remove('over')}));
 drop.addEventListener('drop',e=>scanFile(e.dataTransfer.files[0]));
 
+/* ---------- live scanner ---------- */
+let stream=null,worker=null,loopOn=false,busy=false,G=null,pending=null,stableKey='',stableN=0,addedKey='',emptyN=0;
+const lookCache=new Map();
+const camMsg=m=>{$('#camMsg').textContent=m};
+const getWorker=async()=>worker||(worker=await (await loadTess()).createWorker('eng'));
+function placeGuide(){
+ const v=$('#cam'),vw=v.videoWidth,vh=v.videoHeight;if(!vw)return;
+ let h=vh*.88,w=h*63/88;if(w>vw*.88){w=vw*.88;h=w*88/63}
+ G={x:(vw-w)/2,y:(vh-h)/2,w,h};
+ Object.assign($('#guide').style,{left:G.x/vw*100+'%',top:G.y/vh*100+'%',width:w/vw*100+'%',height:h/vh*100+'%'});
+}
+function strip(v,y0,y1){
+ const sy=G.y+G.h*y0,sh=G.h*(y1-y0),c=document.createElement('canvas');
+ c.width=1200;c.height=Math.round(sh*1200/G.w);
+ const x=c.getContext('2d');x.filter='grayscale(1) contrast(1.6)';x.drawImage(v,G.x,sy,G.w,sh,0,0,c.width,c.height);return c;
+}
+async function startCam(){
+ if(!navigator.mediaDevices?.getUserMedia)return camMsg('This browser can\'t use a live camera. Use "Use a photo instead" below.');
+ camMsg('Starting the camera…');
+ try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}}})}
+ catch(e){return camMsg(e.name==='NotAllowedError'?'Camera access was blocked. Allow the camera for this site in your browser settings, then tap Start scanner again.':'Could not start the camera. Use "Use a photo instead" below.')}
+ const v=$('#cam');v.srcObject=stream;
+ $('#camWrap').hidden=false;$('#camStart').hidden=true;
+ await v.play().catch(()=>{});
+ if(!v.videoWidth)await new Promise(r=>v.addEventListener('loadedmetadata',r,{once:true}));
+ placeGuide();
+ const tr=stream.getVideoTracks()[0];$('#torch').hidden=!(tr.getCapabilities?.().torch);
+ camMsg('Loading the card reader (first time takes a few seconds)…');
+ try{await getWorker()}catch(e){camMsg('Could not load the card reader. Use the search box instead.');return stopCam()}
+ if(!stream)return;
+ loopOn=true;camMsg('Hold a card inside the frame: name in the top box, number in the bottom box.');tick();
+}
+function stopCam(){
+ loopOn=false;pending=null;stream?.getTracks().forEach(t=>t.stop());stream=null;
+ $('#camWrap').hidden=true;$('#camStart').hidden=false;$('#found').hidden=true;
+}
+async function tick(){
+ if(!loopOn)return;
+ if(!busy&&!pending&&!document.hidden){busy=true;try{await readFrame()}catch(e){console.warn(e)}busy=false}
+ if(loopOn)setTimeout(tick,300);
+}
+async function lookup(num,total,words){
+ const ck=num+'/'+total+'|'+words.join(',');if(lookCache.has(ck))return lookCache.get(ck);
+ const nameOr=words.length?' ('+words.map(w=>`name:${w.replace(/[^a-zà-ÿ]/g,'')}*`).join(' OR ')+')':'';
+ let r=await ptcgSearch(`number:${num}`+nameOr,60);
+ const fit=l=>total?l.filter(c=>c.set.total===total):l;
+ if(!fit(r).length&&nameOr)r=await ptcgSearch(`number:${num}`,120);
+ const out=fit(r).length?fit(r):(nameOr?r:[]);
+ lookCache.set(ck,out);return out;
+}
+async function readFrame(){
+ const v=$('#cam');if(!v.videoWidth||!G)return;
+ const bt=(await worker.recognize(strip(v,.84,1))).data.text;
+ const n=parseOCR(bt);
+ if(!n.num||!n.total){
+  $('#guide').classList.remove('ok');
+  if(++emptyN>=3){addedKey='';stableKey='';if(!$('#found').classList.contains('done'))camMsg('Hold a card inside the frame: name in the top box, number in the bottom box.')}
+  return;
+ }
+ emptyN=0;const key=n.num+'/'+n.total;
+ stableN=key===stableKey?stableN+1:1;stableKey=key;
+ $('#guide').classList.add('ok');
+ if(key===addedKey)return camMsg('Got that one. Show the next card.');
+ if(stableN<2)return camMsg(`Reading… ${key}`);
+ const words=parseOCR((await worker.recognize(strip(v,0,.16))).data.text).words;
+ camMsg(`Read ${key}. Looking it up…`);
+ let m;try{m=await lookup(n.num,n.total,words)}catch(e){return camMsg('Could not reach the card database. Check the connection.')}
+ if(!m.length)return camMsg(`Read ${key} but couldn't find it. Hold the card steady in good light.`);
+ if(m.length>1)showResults(m.slice(0,36),'Possible matches','More than one card has this number. Tap yours, or use Add for the best guess.');
+ const card=m[0];
+ if($('#autoAdd').checked&&m.length===1){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added ${card.name}. Show the next card.`)}
+ pending={card,key};showFound(card,false);camMsg('Is this the card?');
+}
+function showFound(c,done){
+ const v=c.tcg.variants[pickVariant(c)],p=v?(v.market??v.mid):null;
+ $('#fImg').src=safeUrl(c.img);$('#fName').textContent=c.name;
+ $('#fMeta').textContent=`${c.set.name} · ${c.number}${c.set.total?'/'+c.set.total:''}`;
+ $('#fPrice').textContent=p!=null?usd(p):c.cm.trend!=null?eur(c.cm.trend):'No price listed';
+ $('#found').classList.toggle('done',done);
+ $('#fAdd').hidden=$('#fNo').hidden=done;$('#found').hidden=false;
+}
+$('#camStart').addEventListener('click',startCam);
+$('#camStop').addEventListener('click',stopCam);
+$('#fAdd').addEventListener('click',()=>{if(!pending)return;addCard(pending.card);addedKey=pending.key;showFound(pending.card,true);pending=null;camMsg('Added! Show the next card.')});
+$('#fNo').addEventListener('click',()=>{if(!pending)return;addedKey=pending.key;pending=null;$('#found').hidden=true;camMsg('Skipped. Pick it from the matches, or search by name below.')});
+$('#torch').addEventListener('click',async e=>{
+ const tr=stream?.getVideoTracks()[0];if(!tr)return;const on=e.currentTarget.getAttribute('aria-pressed')!=='true';
+ try{await tr.applyConstraints({advanced:[{torch:on}]});e.currentTarget.setAttribute('aria-pressed',on);e.currentTarget.textContent=on?'Light off':'Light'}catch(err){}
+});
+$('#autoAdd').checked=!!S.ui.autoAdd;
+$('#autoAdd').addEventListener('change',e=>{S.ui.autoAdd=e.target.checked;save()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream)stopCam()});
+
 /* ---------- tabs, controls ---------- */
 function go(v){
  for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-selected',b.dataset.v===v);
  $('#vCol').hidden=v!=='col';$('#vAdd').hidden=v!=='add';
+ if(v!=='add'&&stream)stopCam();
  if(location.hash!=='#'+(v==='add'?'scan':'binder'))history.replaceState(null,'','#'+(v==='add'?'scan':'binder'));
 }
 document.querySelector('nav').addEventListener('click',e=>{const b=e.target.closest('button');if(b)go(b.dataset.v)});
