@@ -225,15 +225,13 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
  </section>
 
  <footer>
-  <p>Prices: TCGplayer market prices (US dollars) and Cardmarket trend prices (euros), via the Pokémon TCG API, with TCGdex as a backup. Marketplaces update these about once a day; tap <b>Refresh prices</b> for the latest. Your collection is saved in this browser on this device. Back it up below.</p>
+  <p>Prices: TCGplayer market prices (US dollars) and Cardmarket trend prices (euros), via the free TCGdex card database. They update about once a day; tap <b>Refresh prices</b> for the latest. Your collection is saved in this browser on this device. Back it up below.</p>
   <details>
-   <summary>Backup, restore &amp; settings</summary>
+   <summary>Backup &amp; restore</summary>
    <div class="row" style="margin:8px 0">
     <button class="btn ghost" id="exportBtn">Download backup</button>
     <label class="btn ghost" style="display:grid;place-items:center">Restore backup<input type="file" id="importFile" accept="application/json,.json" hidden></label>
    </div>
-   <label class="f" style="max-width:420px">Pokémon TCG API key (optional, raises the daily lookup limit; free at dev.pokemontcg.io)
-    <input type="text" id="apiKey" autocomplete="off" placeholder="Paste key here"></label>
   </details>
  </footer>
 </main>
@@ -263,14 +261,14 @@ const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('
 
 const toast=(m)=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),2600)};
 
-/* ---------- card data APIs ---------- */
-const PTCG='https://api.pokemontcg.io/v2/cards';
-const FIELDS='id,name,number,set,rarity,supertype,subtypes,types,hp,images,tcgplayer,cardmarket';
+/* ---------- card data (TCGdex) ---------- */
+const DEX='https://api.tcgdex.net/v2/en';
 async function getJSON(url,opts={},ms=20000){
  const ac=new AbortController();const t=setTimeout(()=>ac.abort(),ms);
  try{const r=await fetch(url,{...opts,signal:ac.signal});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json()}
  finally{clearTimeout(t)}
 }
+// Cards saved by earlier versions came from pokemontcg.io; they keep working and are moved to TCGdex on refresh.
 function normPtcg(c){
  const tp=c.tcgplayer||{},cm=c.cardmarket||{},cp=cm.prices||{};
  const variants={};for(const[k,v]of Object.entries(tp.prices||{}))variants[k]={low:v.low,mid:v.mid,high:v.high,market:v.market};
@@ -280,35 +278,44 @@ function normPtcg(c){
   tcg:{url:tp.url||'',updated:tp.updatedAt||'',variants},
   cm:{url:cm.url||'',updated:cm.updatedAt||'',trend:cp.trendPrice,avg:cp.averageSellPrice,low:cp.lowPrice,avg30:cp.avg30}};
 }
+const DEX_VARIANTS={normal:'normal',holofoil:'holofoil','reverse-holofoil':'reverseHolofoil','1st-edition-holofoil':'1stEditionHolofoil','1st-edition-normal':'1stEditionNormal','1st-edition':'1stEditionNormal','unlimited-holofoil':'unlimitedHolofoil'};
 function normDex(c){
  const p=c.pricing||{},tp=p.tcgplayer||{},cm=p.cardmarket||{};
- const map={normal:'normal',holofoil:'holofoil','reverse-holofoil':'reverseHolofoil','1st-edition-holofoil':'1stEditionHolofoil','1st-edition':'1stEditionNormal'};
- const variants={};for(const[k,v]of Object.entries(tp)){if(v&&typeof v==='object'&&('marketPrice' in v||'midPrice' in v))variants[map[k]||k]={low:v.lowPrice,mid:v.midPrice,high:v.highPrice,market:v.marketPrice}}
+ const variants={};
+ for(const[k,v]of Object.entries(tp))if(v&&typeof v==='object'&&('marketPrice' in v||'midPrice' in v||'lowPrice' in v))
+  variants[DEX_VARIANTS[k]||k]={low:v.lowPrice,mid:v.midPrice,high:v.highPrice,market:v.marketPrice};
  const base=c.image||'';
  return{id:'dex:'+c.id,src:'dex',name:c.name,number:c.localId||'',rarity:c.rarity||'',kind:c.category==='Pokemon'?'Pokémon':(c.category||''),subtypes:[c.stage].filter(Boolean),types:c.types||[],hp:c.hp?String(c.hp):'',
   set:{id:c.set?.id,name:c.set?.name||'',series:'',total:c.set?.cardCount?.official,date:''},
   img:base?base+'/low.webp':'',imgL:base?base+'/high.webp':'',
   tcg:{url:'',updated:tp.updated||'',variants},
-  cm:{url:'',updated:cm.updated||'',trend:cm.trend,avg:cm.avg,low:cm.low,avg30:cm.avg30}};
+  cm:{url:'',updated:cm.updated||'',trend:cm.trend,avg:cm.avg,low:cm.low,avg30:cm.avg30,trendHolo:cm['trend-holo']}};
 }
-async function ptcgSearch(q,size=36){
- const h=S.apiKey?{headers:{'X-Api-Key':S.apiKey}}:{};
- const url=`${PTCG}?q=${encodeURIComponent(q)}&pageSize=${size}&orderBy=-set.releaseDate&select=${FIELDS}`;
- const j=await getJSON(url,h);return (j.data||[]).map(normPtcg);
+let setsP=null;
+const getSets=()=>setsP||(setsP=getJSON(DEX+'/sets').then(l=>new Map(l.map((s,i)=>[s.id,{...s,i}]))).catch(e=>{setsP=null;throw e}));
+const isPocket=c=>/^(A\d|B\d|P-A)/.test(c.id)||/\/tcgp\//.test(c.image||''); // TCG Pocket is digital-only
+const normNum=n=>String(n).trim().toLowerCase().replace(/^0+(?=.)/,'');
+const setIdOf=c=>c.id.slice(0,c.id.length-String(c.localId).length-1);
+const dexCard=id=>getJSON(`${DEX}/cards/${encodeURIComponent(id)}`).then(normDex);
+/* Find printed cards. names: name fragments; num: collector number; total: printed set size ("/165"). */
+async function findCards({names=[],num='',total=null,limit=24}){
+ const sets=await getSets();
+ names=names.map(n=>n.trim()).filter(Boolean);
+ let lists;
+ if(num&&(total||!names.length))lists=[await getJSON(`${DEX}/cards?localId=${encodeURIComponent(normNum(num))}`)];
+ else if(names.length)lists=await Promise.all(names.slice(0,4).map(n=>getJSON(`${DEX}/cards?name=${encodeURIComponent(n)}`).catch(()=>[])));
+ else return[];
+ const seen=new Set();
+ let c=lists.flat().filter(x=>x&&x.id&&!isPocket(x)&&!seen.has(x.id)&&seen.add(x.id));
+ if(num)c=c.filter(x=>normNum(x.localId)===normNum(num));
+ if(total){const t=c.filter(x=>sets.get(setIdOf(x))?.cardCount?.official===total);if(t.length||!num)c=t} // by name: set size must match
+ const lw=names.map(n=>n.toLowerCase());
+ const hit=x=>lw.some(w=>x.name.toLowerCase().includes(w));
+ c.sort((a,b)=>(hit(b)-hit(a))||(!!b.image-!!a.image)||((sets.get(setIdOf(b))?.i??0)-(sets.get(setIdOf(a))?.i??0)));
+ const full=await Promise.all(c.slice(0,limit).map(x=>dexCard(x.id).catch(()=>null)));
+ return full.filter(Boolean);
 }
-async function dexSearch(name,num){
- let list=await getJSON(`https://api.tcgdex.net/v2/en/cards?name=${encodeURIComponent(name)}`);
- if(num)list=list.filter(c=>String(c.localId).replace(/^0+/,'')===String(num).replace(/^0+/,''));
- list=list.slice(0,24);
- const full=await Promise.all(list.map(c=>getJSON(`https://api.tcgdex.net/v2/en/cards/${encodeURIComponent(c.id)}`).catch(()=>null)));
- return full.filter(Boolean).map(normDex);
-}
-const nameQ=n=>{n=n.trim().replace(/["\\]/g,'');return /\s/.test(n)?`name:"${n}"`:`name:${n}*`};
-async function search(name,num){
- let q=nameQ(name);if(num)q+=` number:${num.replace(/^0+(?=\d)/,'')}`;
- try{const r=await ptcgSearch(q);if(r.length)return r}catch(e){console.warn('pokemontcg.io failed',e)}
- try{return await dexSearch(name,num)}catch(e){console.warn('tcgdex failed',e);throw e}
-}
+const search=(name,num)=>findCards({names:[name],num});
 
 /* ---------- pricing helpers ---------- */
 const VPREF=['holofoil','normal','reverseHolofoil','1stEditionHolofoil','unlimitedHolofoil','1stEditionNormal'];
@@ -451,20 +458,19 @@ dlg.addEventListener('submit',e=>{
 
 /* ---------- price refresh ---------- */
 async function refreshPrices(items){
- const pt=items.filter(i=>i.card.src==='ptcg'),dx=items.filter(i=>i.card.src==='dex');
  let ok=0,fail=0;
- for(let i=0;i<pt.length;i+=40){
-  const chunk=pt.slice(i,i+40);
+ await Promise.all(items.map(async it=>{
   try{
-   const fresh=await ptcgSearch('('+chunk.map(x=>`id:"${x.card.id}"`).join(' OR ')+')',250);
-   const byId=new Map(fresh.map(c=>[c.id,c]));
-   for(const it of chunk){const f=byId.get(it.card.id);if(f){it.card=f;it.priced=Date.now();if(!f.tcg.variants[it.variant])it.variant=pickVariant(f);ok++}else fail++}
-  }catch(e){fail+=chunk.length}
- }
- for(const it of dx){
-  try{const f=normDex(await getJSON(`https://api.tcgdex.net/v2/en/cards/${encodeURIComponent(it.card.id.slice(4))}`));it.card=f;it.priced=Date.now();ok++}catch(e){fail++}
- }
- save();toast(fail?`Updated ${ok}, couldn't reach ${fail} — try again later`:`Prices updated for ${ok} card${ok===1?'':'s'}`);
+   let f;
+   if(it.card.src==='dex')f=await dexCard(it.card.id.slice(4));
+   else{ // older save from pokemontcg.io: find the same print on TCGdex
+    const c=it.card;f=(await findCards({names:[c.name],num:c.number,total:c.set?.total,limit:1}))[0];
+    if(!f||normNum(f.number)!==normNum(c.number))throw new Error('no match');
+   }
+   it.card=f;it.priced=Date.now();if(!f.tcg.variants[it.variant])it.variant=pickVariant(f);ok++;
+  }catch(e){fail++}
+ }));
+ save();toast(fail?`Updated ${ok}, couldn't update ${fail}. Try again later`:`Prices updated for ${ok} card${ok===1?'':'s'}`);
 }
 $('#refreshAll').addEventListener('click',async e=>{
  if(!S.cards.length)return;const b=e.currentTarget;b.disabled=true;b.textContent='Refreshing…';
@@ -489,7 +495,7 @@ $('#manual').addEventListener('submit',async e=>{
  e.preventDefault();const n=$('#mName').value.trim(),num=$('#mNum').value.trim();
  if(!n)return $('#mName').focus();
  showResults([],'Searching…','Looking up '+n+'…');
- try{const r=await search(n,num);showResults(r,r.length?`${r.length} match${r.length>1?'es':''} for “${n}”`:'No matches',r.length?'Tap the card that looks exactly like yours. Check the set symbol and number.':'Check the spelling, or leave the number blank.')}
+ try{const r=await search(n,num);showResults(r,r.length>=24?`Newest ${r.length} cards named “${n}”`:r.length?`${r.length} match${r.length>1?'es':''} for “${n}”`:'No matches',r.length>=24?'Not here? Add the number from the bottom corner to find the exact one.':r.length?'Tap the card that looks exactly like yours. Check the set symbol and number.':'Check the spelling, or leave the number blank.')}
  catch(err){showResults([],'Could not reach the card database','Check your internet connection and try again.')}
 });
 
@@ -503,13 +509,43 @@ function prep(img,crop){
  const g=cv.getContext('2d');g.filter='grayscale(1) contrast(1.5)';g.drawImage(img,sx,sy,sw,sh,0,0,cv.width,cv.height);return cv;
 }
 const STOP=new Set('basic stage evolves from weakness resistance retreat cost pokemon pokémon trainer energy item supporter stadium tool illus ability attack rule damage your opponent opponents active bench this card each turn when the and for with that you may put into hand deck discard pile flip coin heads tails does more less than ex gx vmax vstar tera prize cards take'.split(' '));
+let validTotals=null; // printed set sizes, used to reject misread numbers
+getSets().then(m=>{validTotals=new Set([...m.values()].map(s=>s.cardCount?.official).filter(Boolean))}).catch(()=>{});
+function parseNum(text){
+ const t=text.replace(/[Oo](?=\d)|(?<=\d)[Oo]/g,'0').replace(/(?<=\d) +(?=\d)/g,'');
+ const cands=[];
+ for(const m of t.matchAll(/(\d{1,3})\s*[\/\\]\s*(\d{2,3})(?!\d)/g))cands.push([m[1],m[2]]);
+ // look-alikes the reader confuses next to the slash ("s&/102" is 58/102)
+ const LIKE={O:0,o:0,D:0,I:1,l:1,'|':1,Z:2,z:2,S:5,s:5,G:6,b:6,B:8,'&':8,g:9,q:9};
+ for(const m of t.matchAll(/(?<![A-Za-z0-9])([0-9ODIlZzSsGbB&gq|]{1,3})\s*[\/\\]\s*([0-9ODIlZzSsGbB&gq]{2,3})(?![A-Za-z0-9])/g)){
+  const fix=x=>[...x].map(ch=>ch in LIKE?LIKE[ch]:ch).join('');
+  if(/\d/.test(m[1]+m[2])&&(m[2].match(/\d/g)||[]).length>=2)cands.push([fix(m[1]),fix(m[2])]);
+ }
+ for(const m of t.matchAll(/(?<!\d)(\d{3})[1Il|](\d{3})(?!\d)/g))cands.push([m[1],m[2]]); // "/" misread as 1
+ for(const[a,b]of cands){
+  const n=+a,tot=+b;
+  if(!n||!tot||n>tot*2)continue;
+  if(validTotals&&!validTotals.has(tot))continue;
+  return{num:String(n),total:tot};
+ }
+ return null;
+}
 function parseOCR(text){
- const num=text.match(/\b(\d{1,3})\s*\/\s*(\d{2,3})\b/);
- const promo=text.match(/\b(SWSH|SM|XY|BW|SVP?)\s?(\d{2,3})\b/i);
+ const n=parseNum(text);
  const lines=text.split('\n').map(l=>l.trim()).filter(Boolean);
  const words=[];
- for(const l of lines.slice(0,6))for(const w of l.split(/[^A-Za-zÀ-ÿ'.-]+/)){const lw=w.toLowerCase().replace(/[.'-]+$/,'');if(lw.length>=3&&!STOP.has(lw)&&!words.includes(lw))words.push(lw)}
- return{num:num?num[1].replace(/^0+(?=\d)/,''):promo?promo[1].toUpperCase()+promo[2]:'',total:num?+num[2]:null,words:words.slice(0,6)};
+ for(const l of lines.slice(0,6))for(const w of l.split(/[^A-Za-zÀ-ÿ'.-]+/)){const lw=w.toLowerCase().replace(/^[.'-]+|[.'-]+$/g,'');if(lw.length>=4&&!STOP.has(lw)&&!words.includes(lw))words.push(lw)}
+ return{num:n?.num||'',total:n?.total||null,words:words.slice(0,4)};
+}
+/* Look up a scanned card: number + set size is the strongest clue; the name breaks ties. */
+const lookCache=new Map();
+async function lookup(num,total,words){
+ const ck=num+'/'+total+'|'+words.join(',');if(lookCache.has(ck))return lookCache.get(ck);
+ let r=[];
+ if(num)r=await findCards({names:words,num,total,limit:12});
+ else if(total&&words.length)r=await findCards({names:words,total,limit:12});
+ if(!r.length&&words.length&&!total)r=await findCards({names:words,limit:24});
+ lookCache.set(ck,r);return r;
 }
 async function scanFile(file){
  if(!file||!file.type.startsWith('image/'))return toast('Please choose a photo');
@@ -528,7 +564,9 @@ async function scanFile(file){
   let info=parseOCR(text);
   if(!info.num){ // second look at the bottom strip for the card number
    step(82,'Looking for the card number…');
-   const h=im.naturalHeight;text+='\n'+(await w.recognize(prep(im,[0,Math.round(h*.82),im.naturalWidth,Math.round(h*.18)]))).data.text;
+   const h=im.naturalHeight,W=im.naturalWidth,y=Math.round(h*.82),ch=Math.round(h*.18);
+   text+='\n'+(await w.recognize(prep(im,[0,y,Math.round(W*.55),ch]))).data.text;
+   if(!parseOCR(text).num)text+='\n'+(await w.recognize(prep(im,[Math.round(W*.45),y,Math.round(W*.55),ch]))).data.text;
   }
   await w.terminate();
  }catch(e){step(0,'The card reader hit a snag. Try another photo or search by name.');return}
@@ -538,13 +576,8 @@ async function scanFile(file){
  step(88,'Finding matching cards…');
  let found=[];
  try{
-  const nameOr=info.words.length?'('+info.words.map(w=>`name:${w.replace(/[^a-zà-ÿ]/g,'')}*`).join(' OR ')+')':'';
-  if(info.num)found=await ptcgSearch([nameOr,`number:${info.num}`].filter(Boolean).join(' '),60);
-  if(!found.length&&nameOr)found=await ptcgSearch(nameOr,60);
-  if(info.total)found.sort((a,b)=>(b.set.total===info.total)-(a.set.total===info.total));
- }catch(e){
-  try{for(const w of info.words){found=await dexSearch(w,info.num);if(found.length)break}}catch(e2){}
- }
+  found=await lookup(info.num,info.total,info.words);
+ }catch(e){step(100,'Could not reach the card database. Check the connection and try again.');return}
  if(!found.length&&info.words.length){$('#mName').value=info.words[0];$('#mNum').value=info.num}
  step(100,found.length?'Done! Pick your card on the right.':'No exact match. Edit the search box below and try again.');
  showResults(found.slice(0,36),found.length?`Is it one of these?`:'No matches',found.length?'Best matches first. Compare the artwork, set symbol and number, then tap yours.':'');
@@ -558,7 +591,6 @@ drop.addEventListener('drop',e=>scanFile(e.dataTransfer.files[0]));
 
 /* ---------- live scanner ---------- */
 let stream=null,worker=null,loopOn=false,busy=false,G=null,pending=null,stableKey='',stableN=0,addedKey='',emptyN=0;
-const lookCache=new Map();
 const camMsg=m=>{$('#camMsg').textContent=m};
 const getWorker=async()=>worker||(worker=await (await loadTess()).createWorker('eng'));
 function placeGuide(){
@@ -567,10 +599,29 @@ function placeGuide(){
  G={x:(vw-w)/2,y:(vh-h)/2,w,h};
  Object.assign($('#guide').style,{left:G.x/vw*100+'%',top:G.y/vh*100+'%',width:w/vw*100+'%',height:h/vh*100+'%'});
 }
-function strip(v,y0,y1){
- const sy=G.y+G.h*y0,sh=G.h*(y1-y0),c=document.createElement('canvas');
- c.width=1200;c.height=Math.round(sh*1200/G.w);
- const x=c.getContext('2d');x.filter='grayscale(1) contrast(1.6)';x.drawImage(v,G.x,sy,G.w,sh,0,0,c.width,c.height);return c;
+function strip(v,y0,y1,x0=0,x1=1,filter='grayscale(1) contrast(1.6)',W=1200){
+ const sx=G.x+G.w*x0,sw=G.w*(x1-x0),sy=G.y+G.h*y0,sh=G.h*(y1-y0),c=document.createElement('canvas');
+ c.width=W;c.height=Math.round(sh*W/sw);
+ const x=c.getContext('2d');x.imageSmoothingQuality='high';x.filter=filter;x.drawImage(v,sx,sy,sw,sh,0,0,c.width,c.height);return c;
+}
+/* The number is tiny: read the bottom-left and bottom-right corners zoomed in (newer cards put it on the left, older ones on the right). */
+// No one reading setup handles every card design, so each frame tries the next one (filter, zoom width, page mode).
+// [filter, zoom width, page mode, top, bottom of the strip]
+const NUM_MODES=[['none',1400,'11',.82,.99],['none',900,'6',.82,.99],['grayscale(1) contrast(1.6)',900,'6',.82,.99],['none',1200,'6',.86,1]];
+let numSide=0,numMode=0;
+async function readNumber(v){
+ const[f,W,psm,y0,y1]=NUM_MODES[numMode],sides=[[0,.55],[.45,1]];
+ await worker.setParameters({tessedit_pageseg_mode:psm});
+ for(const i of [numSide,1-numSide]){
+  const n=parseNum((await worker.recognize(strip(v,y0,y1,...sides[i],f,W))).data.text);
+  if(n){numSide=i;return n}
+ }
+ numMode=(numMode+1)%NUM_MODES.length;
+ return null;
+}
+async function readName(v){ // sparse-text mode copes better with logos and art around the name
+ await worker.setParameters({tessedit_pageseg_mode:'11'});
+ return parseOCR((await worker.recognize(strip(v,0,.18))).data.text).words;
 }
 async function startCam(){
  if(!navigator.mediaDevices?.getUserMedia)return camMsg('This browser can\'t use a live camera. Use "Use a photo instead" below.');
@@ -586,7 +637,7 @@ async function startCam(){
  camMsg('Loading the card reader (first time takes a few seconds)…');
  try{await getWorker()}catch(e){camMsg('Could not load the card reader. Use the search box instead.');return stopCam()}
  if(!stream)return;
- loopOn=true;camMsg('Hold a card inside the frame: name in the top box, number in the bottom box.');tick();
+ loopOn=true;camIdle();tick();
 }
 function stopCam(){
  loopOn=false;pending=null;stream?.getTracks().forEach(t=>t.stop());stream=null;
@@ -597,36 +648,47 @@ async function tick(){
  if(!busy&&!pending&&!document.hidden){busy=true;try{await readFrame()}catch(e){console.warn(e)}busy=false}
  if(loopOn)setTimeout(tick,300);
 }
-async function lookup(num,total,words){
- const ck=num+'/'+total+'|'+words.join(',');if(lookCache.has(ck))return lookCache.get(ck);
- const nameOr=words.length?' ('+words.map(w=>`name:${w.replace(/[^a-zà-ÿ]/g,'')}*`).join(' OR ')+')':'';
- let r=await ptcgSearch(`number:${num}`+nameOr,60);
- const fit=l=>total?l.filter(c=>c.set.total===total):l;
- if(!fit(r).length&&nameOr)r=await ptcgSearch(`number:${num}`,120);
- const out=fit(r).length?fit(r):(nameOr?r:[]);
- lookCache.set(ck,out);return out;
-}
+let nameKey='';
+const camIdle=()=>camMsg('Hold a card inside the frame: name in the top box, number in the bottom box.');
 async function readFrame(){
  const v=$('#cam');if(!v.videoWidth||!G)return;
- const bt=(await worker.recognize(strip(v,.84,1))).data.text;
- const n=parseOCR(bt);
- if(!n.num||!n.total){
-  $('#guide').classList.remove('ok');
-  if(++emptyN>=3){addedKey='';stableKey='';if(!$('#found').classList.contains('done'))camMsg('Hold a card inside the frame: name in the top box, number in the bottom box.')}
+ const n=await readNumber(v);
+ if(!n){
+  $('#guide').classList.remove('ok');stableKey='';emptyN++;
+  if(emptyN===3){addedKey='';camIdle()}
+  // No number in view: every few frames try the name instead (it must read the same twice).
+  if(emptyN>=9&&emptyN%3===0){
+   const w=(await readName(v))[0]||'';
+   if(w&&w===nameKey&&'name:'+w!==addedKey){
+    camMsg(`Can't read the number. Looking up “${w}”…`);
+    let m;try{m=await lookup('',null,[w])}catch(e){return camMsg('Could not reach the card database. Check the connection.')}
+    if(m.length){
+     showResults(m,`Cards named “${m[0].name}”`,"Couldn't read the number, so pick the print that matches yours.");
+     pending={card:m[0],key:'name:'+w};showFound(m[0],false);
+     camMsg("Couldn't read the number. Is it this print? If not, tap Not it and pick from the matches.");
+    }
+   }
+   nameKey=w;
+  }
   return;
  }
  emptyN=0;const key=n.num+'/'+n.total;
  stableN=key===stableKey?stableN+1:1;stableKey=key;
  $('#guide').classList.add('ok');
  if(key===addedKey)return camMsg('Got that one. Show the next card.');
- if(stableN<2)return camMsg(`Reading… ${key}`);
- const words=parseOCR((await worker.recognize(strip(v,0,.16))).data.text).words;
+ const words=await readName(v);
  camMsg(`Read ${key}. Looking it up…`);
  let m;try{m=await lookup(n.num,n.total,words)}catch(e){return camMsg('Could not reach the card database. Check the connection.')}
+ const named=l=>l.filter(c=>words.some(w=>c.name.toLowerCase().includes(w)));
+ let hits=named(m);
+ if(!hits.length&&words.length){ // the name disagrees, so the number may be misread: look for the name in sets of that size
+  try{const byName=named(await lookup('',n.total,words));if(byName.length){m=byName;hits=byName}}catch(e){}
+ }
  if(!m.length)return camMsg(`Read ${key} but couldn't find it. Hold the card steady in good light.`);
- if(m.length>1)showResults(m.slice(0,36),'Possible matches','More than one card has this number. Tap yours, or use Add for the best guess.');
- const card=m[0];
- if($('#autoAdd').checked&&m.length===1){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added ${card.name}. Show the next card.`)}
+ if(!hits.length&&stableN<(words.length?4:2))return camMsg(`Reading… ${key}`); // a number alone must read the same repeatedly
+ const sure=m.length===1||hits.length===1,card=hits[0]||m[0];
+ if(!sure)showResults(m,'Possible matches','More than one card has this number. Tap yours, or use Add for the best guess.');
+ if($('#autoAdd').checked&&sure){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added ${card.name}. Show the next card.`)}
  pending={card,key};showFound(card,false);camMsg('Is this the card?');
 }
 function showFound(c,done){
@@ -664,8 +726,6 @@ $('#q').addEventListener('input',render);
 $('#groupBy').value=S.ui.groupBy;$('#sortBy').value=S.ui.sortBy;
 $('#groupBy').addEventListener('change',e=>{S.ui.groupBy=e.target.value;save();render()});
 $('#sortBy').addEventListener('change',e=>{S.ui.sortBy=e.target.value;save();render()});
-$('#apiKey').value=S.apiKey||'';
-$('#apiKey').addEventListener('change',e=>{S.apiKey=e.target.value.trim();save();toast('API key saved')});
 
 $('#exportBtn').addEventListener('click',()=>{
  const blob=new Blob([JSON.stringify(S,null,1)],{type:'application/json'});
