@@ -544,7 +544,11 @@ function parseNum(text){
   const fix=x=>[...x].map(ch=>ch in LIKE?LIKE[ch]:ch).join('');
   if(/\d/.test(m[1]+m[2])&&(m[2].match(/\d/g)||[]).length>=2)cands.push([fix(m[1]),fix(m[2])]);
  }
- for(const m of t.matchAll(/(?<!\d)(\d{3})[1Il|](\d{3})(?!\d)/g))cands.push([m[1],m[2]]); // "/" misread as 1
+ // on newer cards (011/103) the tiny slash is often read as 1, 4 or 7, and the rarity stars after it as more digits
+ for(const m of t.matchAll(/[0-9Il|]{7,}/g))for(let i=0;i+7<=m[0].length;i++){
+  const a=m[0].slice(i,i+3),b=m[0].slice(i+4,i+7);
+  if(/^\d{3}$/.test(a)&&/^\d{3}$/.test(b)&&'147Il|'.includes(m[0][i+3]))cands.push([a,b]);
+ }
  for(const[a,b]of cands){
   const n=+a,tot=+b;
   if(!n||!tot||n>tot*2)continue;
@@ -555,9 +559,14 @@ function parseNum(text){
 }
 function parseOCR(text){
  const n=parseNum(text);
- const lines=text.split('\n').map(l=>l.trim()).filter(Boolean);
+ const lines=text.replace(/([a-z])(?=[A-Z])/g,'$1 ').split('\n').map(l=>l.trim()).filter(Boolean);
  const words=[];
- for(const l of lines.slice(0,6))for(const w of l.split(/[^A-Za-zÀ-ÿ'.-]+/)){const lw=w.toLowerCase().replace(/^[.'-]+|[.'-]+$/g,'');if(lw.length>=4&&!STOP.has(lw)&&!words.includes(lw))words.push(lw)}
+ for(const l of lines.slice(0,6)){let prev='';for(const w of l.split(/[^A-Za-zÀ-ÿ'.-]+/)){
+  const lw=w.toLowerCase().replace(/^[.'-]+|[.'-]+$/g,'');
+  // skip the Pokémon in "Evolves from Wimpod": it's a different card
+  if(lw.length>=4&&!STOP.has(lw)&&!words.includes(lw)&&!/^[ft][rn]?[oa]m$|^from$/.test(prev))words.push(lw);
+  if(lw)prev=lw;
+ }}
  return{num:n?.num||'',total:n?.total||null,words:words.slice(0,4)};
 }
 /* Look up a scanned card: number + set size is the strongest clue; the name breaks ties. */
@@ -601,10 +610,30 @@ async function scanFile(file){
  try{
   found=await lookup(info.num,info.total,info.words);
  }catch(e){step(100,'Could not reach the card database. Check the connection and try again.');return}
+ if(!found.length||!info.num){ // the card may fill only part of the photo: give it the camera scanner's close look
+  step(92,'Taking a closer look…');
+  try{
+   const r=await readPhoto(im);
+   if(r.m.length){found=r.m;$('#ocrText').textContent='Read: '+(r.words.join(', ')||'no name found')+(r.n?` · number ${r.n.num}/${r.n.total}`:'')}
+  }catch(e){console.warn(e)}
+ }
  if(!found.length&&info.words.length){$('#mName').value=info.words[0];$('#mNum').value=info.num}
  step(100,found.length?'Done! Pick your card on the right.':'No exact match. Edit the search box below and try again.');
  showResults(found.slice(0,36),found.length?`Is it one of these?`:'No matches',found.length?'Best matches first. Compare the artwork, set symbol and number, then tap yours.':'');
  if(found.length&&innerWidth<760)$('#resTitle').scrollIntoView({behavior:'smooth'});
+}
+async function readPhoto(im){
+ const k=Math.min(1,2400/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');
+ c.width=Math.round(im.naturalWidth*k);c.height=Math.round(im.naturalHeight*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+ await getWorker();
+ while(busy)await new Promise(r=>setTimeout(r,50));
+ busy=true;const liveG=G;
+ try{
+  const W=c.width,H=c.height,a=W/H;
+  if(a>.62&&a<.8)G={x:0,y:0,w:W,h:H}; // already cropped to the card
+  else{let h=H*.88,w=h*63/88;if(w>W*.88){w=W*.88;h=w*88/63}G={x:(W-w)/2,y:(H-h)/2,w,h}}
+  return await readCard(c,[]);
+ }finally{G=liveG;busy=false}
 }
 $('#file').addEventListener('change',e=>{scanFile(e.target.files[0]);e.target.value=''});
 const drop=$('#drop');
@@ -630,21 +659,45 @@ function strip(v,y0,y1,x0=0,x1=1,filter='grayscale(1) contrast(1.6)',W=1200){
 /* The number is tiny: read the bottom-left and bottom-right corners zoomed in (newer cards put it on the left, older ones on the right). */
 // No one reading setup handles every card design, so each frame tries the next one (filter, zoom width, page mode).
 // [filter, zoom width, page mode, top, bottom of the strip]
-const NUM_MODES=[['none',1400,'11',.82,.99],['none',900,'6',.82,.99],['grayscale(1) contrast(1.6)',900,'6',.82,.99],['none',1200,'6',.86,1]];
-let numSide=0,numMode=0;
+// Higher strips catch a card held smaller than the frame or nearer its top (a hand-held card rarely fills it exactly).
+const NUM_MODES=[['none',1400,'11',.82,.99],['none',900,'6',.82,.99],['none',1400,'11',.74,.92],['grayscale(1) contrast(1.6)',900,'6',.82,.99],
+ ['none',1200,'6',.66,.84],['none',1200,'6',.86,1],['none',1400,'11',.58,.76],['none',1200,'6',.74,.92],['none',1400,'11',.66,.84],['none',1200,'6',.58,.76]];
+let numSide=0,numMode=0,rawNums=[];
 async function readNumber(v){
  const[f,W,psm,y0,y1]=NUM_MODES[numMode],sides=[[0,.55],[.45,1]];
  await worker.setParameters({tessedit_pageseg_mode:psm});
  for(const i of [numSide,1-numSide]){
-  const n=parseNum((await worker.recognize(strip(v,y0,y1,...sides[i],f,W))).data.text);
+  const t=(await worker.recognize(strip(v,y0,y1,...sides[i],f,W))).data.text;
+  rawNums.push(t);if(rawNums.length>24)rawNums.shift();
+  const n=parseNum(t);
   if(n){numSide=i;return n}
  }
  numMode=(numMode+1)%NUM_MODES.length;
  return null;
 }
-async function readName(v){ // sparse-text mode copes better with logos and art around the name
- await worker.setParameters({tessedit_pageseg_mode:'11'});
- return parseOCR((await worker.recognize(strip(v,0,.18))).data.text).words;
+// Sparse-text mode copes better with logos and art around the name, block mode with holo sparkle; the name may sit a
+// little above or below the top box. Each read tries the next setup: [page mode, top, bottom of the strip].
+const NAME_MODES=[['11',0,.18],['6',0,.18],['11',-.05,.13],['6',.06,.24],['6',-.05,.13],['11',.06,.24]];
+let nameMode=0;
+async function readName(v){
+ const[psm,y0,y1]=NAME_MODES[nameMode=(nameMode+1)%NAME_MODES.length];
+ await worker.setParameters({tessedit_pageseg_mode:psm});
+ return parseOCR((await worker.recognize(strip(v,y0,y1))).data.text).words;
+}
+// Garbled number reads ("0114103") that still hold a card's number and set size ("011" then "103") confirm that print.
+function digitMatch(c,raws){
+ const num=String(c.number||''),tot=c.set?.total;
+ if(!tot||!/^\d+$/.test(num))return false;
+ const s=raws.map(t=>t.replace(/[Oo](?=\d)|(?<=\d)[Oo]/g,'0').replace(/[^0-9]+/g,' ')).join(' ');
+ return new RegExp((num.length<3?'(?<!\\d)':'')+num+'\\d?'+tot).test(s);
+}
+const byDigits=(l,raws)=>{const c=l.filter(x=>digitMatch(x,raws));return{list:[...c,...l.filter(x=>!c.includes(x))],n:c.length}};
+// When the name doesn't fit the number's card, part of the number may be misread: look for the name in sets of the read
+// size, then for the name with the read card number. Nothing if neither fits: a stray word alone mustn't override the number.
+async function nameFirst(words,n){
+ const named=l=>l.filter(c=>words.some(w=>c.name.toLowerCase().includes(w)));
+ const l=named(await lookup('',n.total,words));
+ return l.length?l:named(await lookup('',null,words,48)).filter(c=>normNum(c.number)===normNum(n.num));
 }
 async function startCam(){
  if(!navigator.mediaDevices?.getUserMedia)return camMsg('This browser can\'t use a live camera. Use "Use a photo instead" below.');
@@ -671,6 +724,36 @@ async function tick(){
  if(!busy&&!pending&&!document.hidden){busy=true;try{await readFrame()}catch(e){console.warn(e)}busy=false}
  if(loopOn)setTimeout(tick,300);
 }
+/* The thorough read of one still frame (tap to scan, or a photo): every number setup, every name setup, then the lookup. */
+async function readCard(snap,raws){
+ let n=null;
+ for(const[f,W,psm,y0,y1]of NUM_MODES){
+  await worker.setParameters({tessedit_pageseg_mode:psm});
+  for(const side of [[0,.55],[.45,1]]){const t=(await worker.recognize(strip(snap,y0,y1,...side,f,W))).data.text;raws.push(t);n=parseNum(t);if(n)break}
+  if(n)break;
+ }
+ let top='',words=[];
+ for(const[psm,y0,y1,f]of[...NAME_MODES,['6',0,.18,'none']]){ // each setup reads different cards' names
+  await worker.setParameters({tessedit_pageseg_mode:psm});
+  const t=(await worker.recognize(strip(snap,y0,y1,0,1,f))).data.text;top+='\n'+t;
+  for(const w of parseOCR(t).words)if(!words.includes(w))words.push(w);
+ }
+ words.sort((a,b)=>b.length-a.length); // names are usually the longest real words read
+ // the card's kind, from what's printed around the name (the reader often garbles "VMAX", but "Dynamax" gives it away)
+ const SUFFIX=[['VMAX',/\bv\s?m?a?x\b|dynamax/i],['VSTAR',/vstar|v\s?star|star power/i],['GX',/\bgx\b/i],['ex',/\bex\b|\btera\b/],['V',/\bV\b/]].filter(([,re])=>re.test(top)).map(([x])=>x);
+ const named=l=>l.filter(c=>words.some(w=>c.name.toLowerCase().includes(w)));
+ let m=[];
+ if(n){
+  m=await lookup(n.num,n.total,words);
+  if(words.length&&!named(m).length){const byName=await nameFirst(words,n);if(byName.length)m=byName}
+ }
+ if(!m.length&&words.length){
+  // "VMAX", "ex"... printed beside the name narrows it: search "umbreon vmax" as well as "umbreon"
+  m=await lookup('',null,SUFFIX.length?[...words.slice(0,2).map(w=>w+' '+SUFFIX[0].toLowerCase()),...words]:words,48);
+  m=byDigits(m,raws).list; // a garbled number can still pick out the print
+ }
+ return{n,words,m};
+}
 /* Tap to scan: freeze the current frame and give it the thorough read (every setup, both corners, the name). */
 let forcing=false;
 async function forceScan(){
@@ -683,27 +766,8 @@ async function forceScan(){
  try{
   const v=$('#cam'),snap=document.createElement('canvas');
   snap.width=v.videoWidth;snap.height=v.videoHeight;snap.getContext('2d').drawImage(v,0,0);
-  let n=null;
-  for(const[f,W,psm,y0,y1]of NUM_MODES){
-   await worker.setParameters({tessedit_pageseg_mode:psm});
-   for(const side of [[0,.55],[.45,1]]){n=parseNum((await worker.recognize(strip(snap,y0,y1,...side,f,W))).data.text);if(n)break}
-   if(n)break;
-  }
-  await worker.setParameters({tessedit_pageseg_mode:'11'});
-  let top=(await worker.recognize(strip(snap,0,.18))).data.text,words=parseOCR(top).words;
-  if(!words.length){await worker.setParameters({tessedit_pageseg_mode:'6'});top+='\n'+(await worker.recognize(strip(snap,0,.18,0,1,'none'))).data.text;words=parseOCR(top).words}
-  // the card's kind, from what's printed around the name (the reader often garbles "VMAX", but "Dynamax" gives it away)
-  const SUFFIX=[['VMAX',/\bv\s?m?a?x\b|dynamax/i],['VSTAR',/vstar|v\s?star|star power/i],['GX',/\bgx\b/i],['ex',/\bex\b|\btera\b/],['V',/\bV\b/]].filter(([,re])=>re.test(top)).map(([x])=>x);
+  const{n,words,m}=await readCard(snap,[...rawNums]);
   const named=l=>l.filter(c=>words.some(w=>c.name.toLowerCase().includes(w)));
-  let m=[];
-  if(n){
-   m=await lookup(n.num,n.total,words);
-   if(words.length&&!named(m).length){const byName=named(await lookup('',n.total,words));if(byName.length)m=byName}
-  }
-  if(!m.length&&words.length){
-   // "VMAX", "ex"... printed beside the name narrows it: search "umbreon vmax" as well as "umbreon"
-   m=await lookup('',null,SUFFIX.length&&words[0]?[words[0]+' '+SUFFIX[0].toLowerCase(),...words]:words,48);
-  }
   if(!m.length){
    if(words[0]){$('#mName').value=words[0]}
    return camMsg("Still couldn't read this card. Try more light or less glare, or type its name in the search below.");
@@ -716,31 +780,39 @@ async function forceScan(){
  }catch(e){camMsg('Could not reach the card database. Check the connection.')}
  finally{busy=false;forcing=false;btn.disabled=false;g.classList.remove('snap')}
 }
-let nameKey='';
+let recentNames=[];const badWords=new Set();
 const camIdle=()=>camMsg('Hold a card inside the frame: name in the top box, number in the bottom box. Not picking it up? Tap the picture.');
+// Copy the frame to a canvas first: zooming straight from the video uses a cheaper filter that blurs the tiny print.
+const frameC=document.createElement('canvas');
+function grab(){const v=$('#cam');frameC.width=v.videoWidth;frameC.height=v.videoHeight;frameC.getContext('2d').drawImage(v,0,0);return frameC}
 async function readFrame(){
- const v=$('#cam');if(!v.videoWidth||!G)return;
+ if(!$('#cam').videoWidth||!G)return;
+ const v=grab();
  const n=await readNumber(v);
  if(!n){
   $('#guide').classList.remove('ok');stableKey='';emptyN++;
   if(emptyN===3){addedKey='';camIdle()}
-  // No number in view: every few frames try the name instead (it must read the same twice).
-  if(emptyN>=9&&emptyN%3===0){
-   const w=(await readName(v))[0]||'';
-   if(w&&w===nameKey&&'name:'+w!==addedKey){
-    camMsg(`Can't read the number. Looking up “${w}”…`);
+  // No number in view: every other frame read the name instead. A word counts once two recent reads agree on it,
+  // and garbled number reads can still pick out the print.
+  if(emptyN>=4&&emptyN%2===0){
+   recentNames.push(await readName(v));if(recentNames.length>6)recentNames.shift();
+   // newest words first; a word read once still counts if the garbled number reads confirm one of its cards
+   for(const w of [...new Set(recentNames.slice().reverse().flat())]){
+    if(w.length<5||badWords.has(w)||'name:'+w===addedKey)continue;
     let m;try{m=await lookup('',null,[w])}catch(e){return camMsg('Could not reach the card database. Check the connection.')}
-    if(m.length){
-     showResults(m,`Cards named “${m[0].name}”`,"Couldn't read the number, so pick the print that matches yours.");
-     pending={card:m[0],key:'name:'+w};showFound(m[0],false);
-     camMsg("Couldn't read the number. Is it this print? If not, tap Not it and pick from the matches.");
-    }
+    if(!m.length){badWords.add(w);continue}
+    const{list,n}=byDigits(m,rawNums),card=list[0],key='name:'+w;
+    if(!n&&recentNames.filter(l=>l.includes(w)).length<2)continue;
+    recentNames=[];
+    if(n===1&&$('#autoAdd').checked){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added ${card.name}. Show the next card.`)}
+    showResults(list,`Cards named “${card.name}”`,n?'Best match first. Tap yours if the first one isn\'t it.':"Couldn't read the number, so pick the print that matches yours.");
+    pending={card,key};showFound(card,false);
+    return camMsg(n?'Is this the card?':"Couldn't read the number. Is it this print? If not, tap Not it and pick from the matches.");
    }
-   nameKey=w;
   }
   return;
  }
- emptyN=0;const key=n.num+'/'+n.total;
+ emptyN=0;recentNames=[];const key=n.num+'/'+n.total;
  stableN=key===stableKey?stableN+1:1;stableKey=key;
  $('#guide').classList.add('ok');
  if(key===addedKey)return camMsg('Got that one. Show the next card.');
@@ -750,11 +822,12 @@ async function readFrame(){
  const named=l=>l.filter(c=>words.some(w=>c.name.toLowerCase().includes(w)));
  let hits=named(m);
  if(!hits.length&&words.length){ // the name disagrees, so the number may be misread: look for the name in sets of that size
-  try{const byName=named(await lookup('',n.total,words));if(byName.length){m=byName;hits=byName}}catch(e){}
+  try{const byName=await nameFirst(words,n);if(byName.length){m=byName;hits=normNum(byName[0].number)===normNum(n.num)?byName.slice(0,1):byName}}catch(e){}
  }
  if(!m.length)return camMsg(`Read ${key} but couldn't find it. Hold the card steady in good light.`);
- if(!hits.length&&stableN<(words.length?4:2))return camMsg(`Reading… ${key}`); // a number alone must read the same repeatedly
- const sure=m.length===1||hits.length===1,card=hits[0]||m[0];
+ if(!hits.length&&stableN<(words.length?5:3))return camMsg(`Reading… ${key}`); // a number alone must read the same repeatedly
+ // adding without asking needs the name to agree (or no name read at all): tiny numbers do get misread
+ const sure=hits.length===1||(m.length===1&&!words.length),card=hits[0]||m[0];
  if(!sure)showResults(m,'Possible matches','More than one card has this number. Tap yours, or use Add for the best guess.');
  if($('#autoAdd').checked&&sure){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added ${card.name}. Show the next card.`)}
  pending={card,key};showFound(card,false);camMsg('Is this the card?');
