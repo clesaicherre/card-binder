@@ -327,6 +327,14 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
 
 <script>
 {
+// Home-screen apps keep an old copy of the page: on open, fetch a fresh one and reload if the build differs
+const BUILD='2026-12-13a';
+async function checkUpdate(){
+ try{const t=await (await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'})).text();
+  const m=t.match(/const BUILD='([^']+)'/);
+  if(m&&m[1]!==BUILD&&sessionStorage.getItem('cb.reloaded')!==m[1]){sessionStorage.setItem('cb.reloaded',m[1]);location.replace(location.pathname+'?u='+encodeURIComponent(m[1])+location.hash)}}catch(e){}
+}
+checkUpdate();document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')checkUpdate()});
 const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const safeUrl=u=>/^https:\/\//.test(u||'')?u:'';
