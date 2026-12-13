@@ -333,7 +333,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
 <script>
 {
 // Home-screen apps keep an old copy of the page: on open, fetch a fresh one and reload if the build differs
-const BUILD='2026-12-13b';
+const BUILD='2026-12-13c';
 async function checkUpdate(){
  try{const t=await (await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'})).text();
   const m=t.match(/const BUILD='([^']+)'/);
@@ -362,10 +362,38 @@ const toast=(m)=>{const t=$('#toast');t.textContent=m;t.classList.add('on');clea
 
 /* ---------- card data (TCGdex) ---------- */
 const DEX='https://api.tcgdex.net/v2/en';
-async function getJSON(url,opts={},ms=20000){
+async function fetchJSON(url,opts={},ms=20000){
  const ac=new AbortController();const t=setTimeout(()=>ac.abort(),ms);
  try{const r=await fetch(url,{...opts,signal:ac.signal});if(!r.ok)throw new Error('HTTP '+r.status);return await r.json()}
  finally{clearTimeout(t)}
+}
+/* Sets TCGdex doesn't have yet, built in so they can be scanned, searched and collected like any other.
+   Once TCGdex lists a set with the same name, theirs is shown instead (cards already added keep working). */
+const EXTRA=[{id:'2026mcd',name:"McDonald's Collection 2026",serie:'mc',releaseDate:'2026-11-10',
+ cards:'Decidueye:Grass,Chandelure:Fire,Palafin:Water,Pikachu:Lightning,Mimikyu:Psychic,Lucario:Fighting,Hawlucha:Fighting,Tyranitar:Darkness,Absol:Darkness,Zoroark:Darkness,Metagross:Metal,Jirachi:Metal,Eevee:Colorless,Snorlax:Colorless,Wooloo:Colorless'}]
+ .map(x=>{const l=x.cards.split(','),cc={official:l.length,total:l.length},set={id:x.id,name:x.name,cardCount:cc};
+  return{...x,cardCount:cc,serie:{id:x.serie,name:"McDonald's Collection"},cards:l.map((e,i)=>{const[name,type]=e.split(':');
+   return{id:`${x.id}-${i+1}`,localId:String(i+1),name,category:'Pokemon',rarity:'Promo',types:[type],set,variants:{normal:true}}})}});
+const extraCard=new Map(EXTRA.flatMap(x=>x.cards.map(c=>[c.id,c])));
+const brief=c=>({id:c.id,localId:c.localId,name:c.name});
+const sum=x=>({id:x.id,name:x.name,cardCount:x.cardCount,releaseDate:x.releaseDate});
+let extraOff=new Set(); // extras TCGdex has caught up with
+const liveExtra=()=>EXTRA.filter(x=>!extraOff.has(x.id));
+async function getJSON(url,opts,ms){
+ const u=url.startsWith(DEX)?new URL(url):null,path=u?decodeURIComponent(u.pathname.slice(new URL(DEX).pathname.length)):'';
+ if(u&&path.startsWith('/cards/')&&extraCard.has(path.slice(7)))return extraCard.get(path.slice(7));
+ if(u&&path.startsWith('/sets/')){const x=EXTRA.find(x=>x.id===path.slice(6));if(x)return x}
+ const d=await fetchJSON(url,opts,ms);
+ if(!u)return d;
+ if(path==='/sets'&&Array.isArray(d)){for(const x of EXTRA)if(d.some(s=>s.name===x.name))extraOff.add(x.id);return[...d,...liveExtra().map(sum)]}
+ if(path.startsWith('/series/')&&d&&Array.isArray(d.sets)){
+  const add=liveExtra().filter(x=>x.serie.id===path.slice(8)&&!d.sets.some(s=>s.name===x.name));
+  return add.length?{...d,sets:[...d.sets,...add.map(sum)]}:d}
+ if(path==='/cards'&&Array.isArray(d)){
+  const lid=u.searchParams.get('localId'),nm=(u.searchParams.get('name')||'').toLowerCase();
+  const more=liveExtra().flatMap(x=>x.cards).filter(c=>lid?normNum(c.localId)===normNum(lid):nm&&c.name.toLowerCase().includes(nm));
+  return[...d,...more.map(brief)]}
+ return d;
 }
 // Cards saved by earlier versions came from pokemontcg.io; they keep working and are moved to TCGdex on refresh.
 function normPtcg(c){
