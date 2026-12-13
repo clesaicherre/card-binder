@@ -312,10 +312,15 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
  <footer>
   <p>Prices: TCGplayer market prices (US dollars) and Cardmarket trend prices (euros), via the free TCGdex card database. They update about once a day; tap <b>Refresh prices</b> for the latest. Your collection is saved in this browser on this device. Back it up below.</p>
   <details>
-   <summary>Backup &amp; restore</summary>
+   <summary>Move cards, backup &amp; restore</summary>
+   <p>Safari and the home-screen app keep separate collections. To move cards across: tap <b>Copy my cards</b> in the one that has them, open the other, and tap <b>Add copied cards</b>. Cards already there are kept, and nothing is added twice.</p>
    <div class="row" style="margin:8px 0">
-    <button class="btn ghost" id="exportBtn">Download backup</button>
-    <label class="btn ghost" style="display:grid;place-items:center">Restore backup<input type="file" id="importFile" accept="application/json,.json" hidden></label>
+    <button class="btn ghost" id="copyBtn">Copy my cards</button>
+    <button class="btn ghost" id="pasteBtn">Add copied cards</button>
+   </div>
+   <div class="row" style="margin:8px 0">
+    <button class="btn ghost" id="exportBtn">Save backup file</button>
+    <label class="btn ghost" style="display:grid;place-items:center">Restore backup file<input type="file" id="importFile" accept="application/json,.json,text/plain" hidden></label>
    </div>
   </details>
  </footer>
@@ -328,7 +333,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
 <script>
 {
 // Home-screen apps keep an old copy of the page: on open, fetch a fresh one and reload if the build differs
-const BUILD='2026-12-13a';
+const BUILD='2026-12-13b';
 async function checkUpdate(){
  try{const t=await (await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'})).text();
   const m=t.match(/const BUILD='([^']+)'/);
@@ -1131,14 +1136,42 @@ $('#groupBy').value=S.ui.groupBy;$('#sortBy').value=S.ui.sortBy;
 $('#groupBy').addEventListener('change',e=>{S.ui.groupBy=e.target.value;save();render()});
 $('#sortBy').addEventListener('change',e=>{S.ui.sortBy=e.target.value;save();render()});
 
-$('#exportBtn').addEventListener('click',()=>{
- const blob=new Blob([JSON.stringify(S,null,1)],{type:'application/json'});
- const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`card-binder-backup-${new Date().toLocaleDateString('en-CA')}.json`;a.click();
+// Merge another copy of the collection in: never drops cards, and importing the same copy twice adds nothing
+function mergeIn(d){
+ if(!d||!Array.isArray(d.cards))throw 0;
+ const seen=new Set(S.cards.flatMap(x=>[x.uid,...(x.merged||[])]));let n=0;
+ for(const it of d.cards){
+  if(!it?.card?.id||!it.uid||seen.has(it.uid))continue;seen.add(it.uid);
+  const ex=S.cards.find(x=>x.card.id===it.card.id);
+  if(ex){ex.qty+=it.qty||1;(ex.merged||=[]).push(it.uid,...(it.merged||[]));ex.themes=[...new Set([...(ex.themes||[]),...(it.themes||[])])]}
+  else S.cards.push(it);
+  n+=it.qty||1;
+ }
+ S.themes=[...new Set([...S.themes,...(d.themes||[])])];
+ save();render();return n;
+}
+const merged=n=>toast(n?`Added ${n} card${n>1?'s':''}`:'Those cards are already here');
+$('#copyBtn').addEventListener('click',async()=>{
+ const n=S.cards.reduce((s,i)=>s+i.qty,0);if(!n){toast('No cards here to copy');return}
+ try{await navigator.clipboard.writeText(JSON.stringify({cardBinder:1,cards:S.cards,themes:S.themes}));toast(`Copied ${n} cards. Now open the other one and tap Add copied cards`)}
+ catch(e){toast('Copying was blocked. Use Save backup file instead')}
+});
+$('#pasteBtn').addEventListener('click',async()=>{
+ let t='';try{t=await navigator.clipboard.readText()}catch(e){}
+ if(!t)t=prompt('Paste the copied cards here')||'';
+ if(!t.trim())return;
+ try{merged(mergeIn(JSON.parse(t)))}catch(e){toast('That isn\'t a copied Card Binder collection')}
+});
+$('#exportBtn').addEventListener('click',async()=>{
+ const blob=new Blob([JSON.stringify(S,null,1)],{type:'application/json'}),name=`card-binder-backup-${new Date().toLocaleDateString('en-CA')}.json`;
+ const f=new File([blob],name,{type:'application/json'});
+ if(navigator.canShare?.({files:[f]})){try{await navigator.share({files:[f]});return}catch(e){if(e.name==='AbortError')return}}
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();
  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 });
 $('#importFile').addEventListener('change',async e=>{
  const f=e.target.files[0];if(!f)return;
- try{const d=JSON.parse(await f.text());if(!Array.isArray(d.cards))throw 0;S={...S,...d};save();render();toast(`Restored ${d.cards.length} cards`)}
+ try{merged(mergeIn(JSON.parse(await f.text())))}
  catch(err){toast('That file is not a Card Binder backup')}
  e.target.value='';
 });
