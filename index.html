@@ -59,6 +59,21 @@ label.f{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
 :root[data-theme=dark] .chip[aria-pressed=true]{background:var(--yel);color:#16181d;border-color:var(--yel)}
 
 .group{margin-bottom:28px}
+.setgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.setrow{display:grid;grid-template-columns:96px minmax(0,1fr);gap:12px;align-items:center;text-align:start;background:var(--card);border:2px solid var(--line);border-radius:12px;padding:8px 10px;min-height:64px;color:var(--ink)}
+.setrow:hover{border-color:var(--mute)}
+.setrow .logo{height:44px;display:grid;place-items:center}
+.setrow .logo img{max-width:96px;max-height:44px;object-fit:contain}
+.setrow .logo span{font-weight:700;font-size:13px;color:var(--mute)}
+.setrow .nm{display:grid;gap:3px;min-width:0}.setrow .nm b{font-size:15px}
+.prog{height:8px;border-radius:99px;background:var(--line);overflow:hidden}.prog i{display:block;height:100%;background:var(--good)}
+.sethead{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:center;margin:8px 0 16px}
+.sethead img{max-width:180px;max-height:80px;object-fit:contain}
+.sethead h2{font-size:28px;margin:0}
+.settiles .tile.miss img{opacity:.72;filter:grayscale(.35)}
+.settiles .own{position:absolute;right:6px;top:6px;background:var(--good);color:#fff;border-radius:99px;padding:3px 9px;font-weight:700;font-size:13px}
+#dlg2 .dlg>div{display:grid;gap:10px;align-content:start}
+@media(max-width:420px){nav button{padding:10px 12px}}
 .ghead{display:flex;align-items:center;gap:10px;margin:0 0 12px;padding-bottom:8px;border-bottom:2px solid var(--line)}
 .ghead h2{font-size:24px}
 .ghead .sum{margin-left:auto;font-weight:600;color:var(--mute)}
@@ -178,6 +193,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
   </div>
   <nav role="tablist">
    <button role="tab" id="tabCol" aria-selected="true" data-v="col">My collection</button>
+   <button role="tab" id="tabSets" aria-selected="false" data-v="sets">Sets</button>
    <button role="tab" id="tabAdd" aria-selected="false" data-v="add">Scan &amp; add</button>
   </nav>
  </div>
@@ -209,6 +225,18 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
   <div id="colBody"></div>
  </section>
 
+ <section class="view" id="vSets" hidden>
+  <div id="setsHome">
+   <div class="panel" style="margin-bottom:22px">
+    <h2>Sets you're collecting</h2>
+    <p class="hint">How much of each set is in the binder. Tap any set to see every card printed in it.</p>
+    <div class="setgrid" id="mySets"></div>
+   </div>
+   <input type="search" id="setQ" placeholder="Find a set, e.g. Surging Sparks" aria-label="Find a set" style="width:100%;margin-bottom:18px">
+   <div id="allSets"><p class="hint">Loading every set…</p></div>
+  </div>
+  <div id="setView" hidden></div>
+ </section>
  <section class="view" id="vAdd" hidden>
   <div class="scan">
    <div class="panel">
@@ -283,6 +311,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
 </main>
 
 <dialog id="dlg"></dialog>
+<dialog id="dlg2"></dialog>
 <div class="toast" id="toast" role="status"></div>
 
 <script>
@@ -959,12 +988,101 @@ $('#autoAdd').checked=!!S.ui.autoAdd;
 $('#autoAdd').addEventListener('change',e=>{S.ui.autoAdd=e.target.checked;save()});
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream)stopCam()});
 
+/* ---------- sets: everything printed ---------- */
+let seriesP=null;
+const getSeries=()=>seriesP||(seriesP=(async()=>{
+ const l=await getJSON(DEX+'/series');
+ const out=await Promise.all(l.filter(x=>x.id!=='tcgp').map(async x=>{
+  try{const d=await getJSON(`${DEX}/series/${encodeURIComponent(x.id)}`);return{...x,release:d.releaseDate||'',sets:(d.sets||[]).filter(st=>!isPocket(st))}}
+  catch(e){return{...x,release:'',sets:[]}}
+ }));
+ return out.filter(x=>x.sets.length).sort((a,b)=>(b.release||'0').localeCompare(a.release||'0'));
+})().catch(e=>{seriesP=null;throw e}));
+const cardSetId=c=>c.src==='dex'?c.id.slice(4,c.id.length-String(c.number).length-1):null;
+function ownedSets(){
+ const m=new Map();
+ for(const it of S.cards){const id=cardSetId(it.card);if(!id)continue;
+  const o=m.get(id)||{ids:new Set(),value:0,name:it.card.set?.name};o.ids.add(it.card.id);o.value+=usdValue(it);m.set(id,o)}
+ return m;
+}
+const logoHTML=st=>st.logo?`<img src="${esc(safeUrl(st.logo))}.webp" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('span'),{textContent:this.alt||''}))">`:`<span>${esc(st.id.toUpperCase())}</span>`;
+function setRowHTML(st,own){
+ const total=st.cardCount?.total||0,n=own?.ids.size||0;
+ return `<button class="setrow" data-set="${esc(st.id)}"><span class="logo">${logoHTML(st)}</span><span class="nm"><b>${esc(st.name)}</b>
+  <span class="hint">${n?`${n} of ${total} cards · ${usd(own.value)}`:`${total} cards`}</span>${n?`<span class="prog"><i style="width:${Math.min(100,n/Math.max(total,1)*100)}%"></i></span>`:''}</span></button>`;
+}
+async function showSetsHome(){
+ $('#setsHome').hidden=false;$('#setView').hidden=true;
+ let series;
+ try{series=await getSeries()}catch(e){$('#allSets').innerHTML='<p class="hint">Could not reach the card database. Check your connection and try again.</p>';return}
+ const own=ownedSets(),all=series.flatMap(x=>x.sets),q=$('#setQ').value.trim().toLowerCase();
+ const mine=[...own.entries()].map(([id,o])=>[all.find(st=>st.id===id)||{id,name:o.name,cardCount:{}},o]).sort((a,b)=>b[1].ids.size-a[1].ids.size);
+ $('#mySets').innerHTML=mine.length?mine.map(([st,o])=>setRowHTML(st,o)).join(''):'<p class="hint">No cards yet. Scan some and their sets show up here.</p>';
+ $('#allSets').innerHTML=series.map(x=>{
+  const sets=x.sets.filter(st=>!q||st.name.toLowerCase().includes(q)).reverse(); // newest first
+  if(!sets.length)return'';
+  return `<section class="group"><div class="ghead"><h2>${esc(x.name)}</h2><span class="hint">${sets.length} set${sets.length>1?'s':''}</span></div>
+   <div class="setgrid">${sets.map(st=>setRowHTML(st,own.get(st.id))).join('')}</div></section>`;
+ }).join('')||'<p class="hint">No set by that name.</p>';
+}
+$('#setQ').addEventListener('input',showSetsHome);
+let setCards=[],setFilter='all',setInfo=null;
+async function openSet(id){
+ $('#setsHome').hidden=true;const v=$('#setView');v.hidden=false;
+ v.innerHTML='<button class="btn ghost" data-back>← All sets</button><p class="hint">Loading the cards…</p>';scrollTo(0,0);
+ try{setInfo=await getJSON(`${DEX}/sets/${encodeURIComponent(id)}`)}catch(e){v.innerHTML='<button class="btn ghost" data-back>← All sets</button><p class="hint">Could not load this set. Check your connection.</p>';return}
+ setCards=(setInfo.cards||[]);setFilter='all';drawSet();
+}
+function drawSet(){
+ const st=setInfo,owned=new Map(S.cards.filter(i=>i.card.src==='dex').map(i=>[i.card.id.slice(4),i]));
+ const have=setCards.filter(c=>owned.has(c.id)).length,total=setCards.length;
+ const list=setCards.filter(c=>setFilter==='all'||(setFilter==='have')===owned.has(c.id));
+ $('#setView').innerHTML=`<button class="btn ghost" data-back>← All sets</button>
+  <div class="sethead">${st.logo?`<img src="${esc(safeUrl(st.logo))}.webp" alt="${esc(st.name)} logo">`:''}<div>
+   <h2>${esc(st.name)}</h2><p class="hint" style="margin:4px 0">${esc(st.serie?.name||'')}${st.releaseDate?' · released '+esc(st.releaseDate):''} · ${total} cards printed${st.cardCount?.official&&st.cardCount.official!==total?` (${st.cardCount.official} numbered, plus secret rares)`:''}</p>
+   <b>You have ${have} of ${total}</b><div class="prog" style="max-width:320px;margin-top:6px"><i style="width:${have/Math.max(total,1)*100}%"></i></div></div></div>
+  <div class="chips">${[['all','All cards'],['have','I have'],['miss','Still need']].map(([k,l])=>`<button class="chip" data-sf="${k}" aria-pressed="${setFilter===k}">${l}</button>`).join('')}</div>
+  <div class="grid settiles">${list.map(c=>{const it=owned.get(c.id);return `<button class="tile${it?'':' miss'}" data-card="${esc(c.id)}" aria-label="${esc(c.name)} #${esc(c.localId)}${it?', you have it':''}">
+   ${it?`<span class="own">✓${it.qty>1?' ×'+it.qty:''}</span>`:''}
+   ${c.image?`<img src="${esc(safeUrl(c.image))}/low.webp" alt="" loading="lazy">`:`<div class="ph">${esc(c.name)}</div>`}
+   <span class="nm">${esc(c.name)}</span><span class="meta"><span>#${esc(c.localId)}</span></span></button>`}).join('')||'<p class="hint">Nothing here yet.</p>'}</div>`;
+}
+const dlg2=$('#dlg2');
+async function previewCard(id){
+ dlg2.innerHTML='<div class="dlg"><p class="hint">Loading…</p></div>';dlg2.showModal();
+ let c;try{c=await dexCard(id)}catch(e){dlg2.innerHTML='<div class="dlg"><p class="hint">Could not load this card.</p><button class="btn ghost" data-act2="close">Close</button></div>';return}
+ const it=S.cards.find(i=>i.card.id===c.id);
+ dlg2.innerHTML=`<div style="position:relative"><button class="x" data-act2="close" aria-label="Close">×</button><div class="dlg">
+  ${c.imgL?`<img src="${esc(safeUrl(c.imgL))}" alt="${esc(c.name)} card">`:`<div class="ph">${esc(c.name)}</div>`}
+  <div><h2>${esc(c.name)}</h2><p class="sub">${esc(c.set.name)} · #${esc(c.number)}${c.set.total?' of '+esc(c.set.total):''} · ${esc(c.rarity||'—')}</p>
+   <div class="sec"><span class="hint">Worth about</span><div class="big">${esc(priceOf(c))}</div></div>
+   <p style="margin:0;font-weight:600">${it?`In your binder${it.qty>1?' ×'+it.qty:''} ✓`:'Not in your binder yet'}</p>
+   <div class="row"><button class="btn" data-act2="add">${it?'Add another copy':'Add to binder'}</button>${it?'<button class="btn ghost" data-act2="open">Open in my collection</button>':''}</div>
+  </div></div></div>`;
+ dlg2._card=c;
+}
+dlg2.addEventListener('click',e=>{
+ if(e.target===dlg2)return dlg2.close();
+ const a=e.target.closest('[data-act2]')?.dataset.act2;if(!a)return;
+ if(a==='close')dlg2.close();
+ if(a==='add'){addCard(dlg2._card);previewCard(dlg2._card.id.slice(4));if(setInfo)drawSet()}
+ if(a==='open'){const it=S.cards.find(i=>i.card.id===dlg2._card.id);dlg2.close();go('col');if(it)openCard(it.uid)}
+});
+$('#vSets').addEventListener('click',e=>{
+ const s=e.target.closest('[data-set]');if(s)return openSet(s.dataset.set);
+ if(e.target.closest('[data-back]'))return showSetsHome();
+ const f=e.target.closest('[data-sf]');if(f){setFilter=f.dataset.sf;return drawSet()}
+ const c=e.target.closest('[data-card]');if(c)previewCard(c.dataset.card);
+});
+
 /* ---------- tabs, controls ---------- */
 function go(v){
  for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-selected',b.dataset.v===v);
- $('#vCol').hidden=v!=='col';$('#vAdd').hidden=v!=='add';
+ $('#vCol').hidden=v!=='col';$('#vAdd').hidden=v!=='add';$('#vSets').hidden=v!=='sets';
  if(v!=='add'&&stream)stopCam();
- if(location.hash!=='#'+(v==='add'?'scan':'binder'))history.replaceState(null,'','#'+(v==='add'?'scan':'binder'));
+ if(v==='sets')showSetsHome();
+ const h='#'+({add:'scan',sets:'sets'}[v]||'binder');
+ if(location.hash!==h)history.replaceState(null,'','#'+h.slice(1));
 }
 document.querySelector('nav').addEventListener('click',e=>{const b=e.target.closest('button');if(b)go(b.dataset.v)});
 document.addEventListener('click',e=>{const g=e.target.closest('[data-go]');if(g)go(g.dataset.go)});
@@ -987,7 +1105,7 @@ $('#importFile').addEventListener('change',async e=>{
  e.target.value='';
 });
 
-go(location.hash==='#scan'?'add':'col');
+go(location.hash==='#scan'?'add':location.hash==='#sets'?'sets':'col');
 render();
 }
 </script>
