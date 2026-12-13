@@ -333,7 +333,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
 <script>
 {
 // Home-screen apps keep an old copy of the page: on open, fetch a fresh one and reload if the build differs
-const BUILD='2026-12-13c';
+const BUILD='2026-12-13d';
 async function checkUpdate(){
  try{const t=await (await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'})).text();
   const m=t.match(/const BUILD='([^']+)'/);
@@ -418,12 +418,57 @@ function normDex(c){
   tcg:{url:'',updated:tp.updated||'',variants},
   cm:{url:'',updated:cm.updated||'',trend:cm.trend,avg:cm.avg,low:cm.low,avg30:cm.avg30,trendHolo:cm['trend-holo']}};
 }
+/* ---------- backup pictures (pokemontcg.io) where TCGdex has none ---------- */
+const PT='https://api.pokemontcg.io/v2',PT_KEY='cardbinder.ptcg';
+const ptc=Object.assign({sets:null,fill:{}},JSON.parse(localStorage.getItem(PT_KEY)||'{}'));
+const savePt=()=>{try{localStorage.setItem(PT_KEY,JSON.stringify(ptc))}catch(e){}};
+const PT_SAME={svp:'svp',sve:'sve','30th-c':'me55c'}; // named differently there
+const nkey=x=>String(x).toLowerCase().replace(/&/g,'and').replace(/[^a-z0-9]/g,'');
+const ptNum=n=>String(n).toLowerCase().replace(/^([a-z]*)0+(?=\d)/,'$1');
+const bigImg=u=>u.endsWith('/small')?u.slice(0,-5)+'large':u.replace(/\.png$/,'_hires.png');
+async function ptJSON(url){for(let i=0;;i++){try{return await fetchJSON(url,{},30000)}catch(e){if(i>=2)throw e;await new Promise(r=>setTimeout(r,1500*(i+1)))}}}
+let ptSetsP=null;
+function ptSets(){ // [[id,name,logo]], refreshed weekly
+ if(ptc.sets&&Date.now()-ptc.sets.t<7*864e5)return Promise.resolve(ptc.sets.list);
+ return ptSetsP||(ptSetsP=ptJSON(PT+'/sets?pageSize=250&select=id,name,images').then(d=>{
+  ptc.sets={t:Date.now(),list:d.data.map(x=>[x.id,x.name,x.images?.logo||''])};savePt();return ptc.sets.list})
+  .catch(e=>{ptSetsP=null;return ptc.sets?.list||[]}));
+}
+const ptSetSync=st=>{const l=ptc.sets?.list;if(!l||!st)return null;const w=PT_SAME[st.id],k=nkey(st.name||'');return l.find(x=>w?x[0]===w:nkey(x[1])===k)||null};
+const ptLogo=st=>ptSetSync(st)?.[2]||'';
+const ptCardsP={};
+function ptCards(id){return ptCardsP[id]||(ptCardsP[id]=ptJSON(`${PT}/cards?q=set.id:${encodeURIComponent(id)}&select=number,name,images&pageSize=250`).then(d=>d.data).catch(e=>{delete ptCardsP[id];return null}))}
+/* Fill c.ptImg (small picture) on TCGdex cards ({localId,name}) of set st that have no picture. Same number AND name, else a name unique in the set. */
+async function ptFill(st,cards){
+ const miss=cards.filter(c=>!c.image&&!c.ptImg);if(!miss.length||!st)return 0;
+ const f=ptc.fill[st.id];let n=0;
+ const fresh=f&&Date.now()-f.t<30*864e5&&f.tried;
+ if(fresh){for(const c of miss)if(f.m[c.localId]){c.ptImg=f.m[c.localId];n++}if(miss.every(c=>f.tried.includes(c.localId)))return n}
+ await ptSets();const ps=ptSetSync(st);if(!ps)return 0;
+ const pc=await ptCards(ps[0]);if(!pc)return 0;
+ const byNum=new Map(pc.map(x=>[ptNum(x.number),x])),byName=new Map(),dup=new Set();
+ for(const x of pc){const k=nkey(x.name);if(byName.has(k))dup.add(k);byName.set(k,x)}
+ const m=fresh?f.m:{},tried=fresh?f.tried:[];n=0;
+ for(const c of miss){if(!tried.includes(c.localId))tried.push(c.localId);
+  const k=nkey(c.name),a=byNum.get(ptNum(c.localId)),x=a&&nkey(a.name)===k?a:(!dup.has(k)&&byName.get(k));
+  const u=x?.images?.small;if(u&&/^https:\/\//.test(u)){c.ptImg=m[c.localId]=u;n++}
+ }
+ ptc.fill[st.id]={t:fresh?f.t:Date.now(),m,tried};savePt();return n;
+}
+const timeout=(p,ms)=>Promise.race([p,new Promise(r=>setTimeout(()=>r(0),ms))]);
 let setsP=null;
 const getSets=()=>setsP||(setsP=getJSON(DEX+'/sets').then(l=>new Map(l.map((s,i)=>[s.id,{...s,i}]))).catch(e=>{setsP=null;throw e}));
 const isPocket=c=>/^(A\d|B\d|P-A)/.test(c.id)||/\/tcgp\//.test(c.image||''); // TCG Pocket is digital-only
 const normNum=n=>String(n).trim().toLowerCase().replace(/^0+(?=.)/,'');
 const setIdOf=c=>c.id.slice(0,c.id.length-String(c.localId).length-1);
-const dexCard=id=>getJSON(`${DEX}/cards/${encodeURIComponent(id)}`).then(normDex);
+async function dexCard(id){
+ const raw=await getJSON(`${DEX}/cards/${encodeURIComponent(id)}`),c=normDex(raw);
+ if(!c.img&&raw.set){ // TCGdex has no picture: borrow one (don't hold things up for long)
+  const one={localId:raw.localId,name:raw.name};
+  if(await timeout(ptFill(raw.set,[one]),6000)&&one.ptImg){c.img=one.ptImg;c.imgL=bigImg(one.ptImg)}
+ }
+ return c;
+}
 /* Find printed cards. names: name fragments; num: collector number; total: printed set size ("/165"). */
 async function findCards({names=[],num='',total=null,limit=24}){
  const sets=await getSets();
@@ -1059,10 +1104,11 @@ function ownedSets(){
 }
 // 64 sets have no logo anywhere, so show a fan of their own cards (secret rares first: usually the full-art ones); with no card art either, drawn card backs. Empty picks stay unsaved so new art shows up later
 const FAN_KEY='cardbinder.fans',fans=JSON.parse(localStorage.getItem(FAN_KEY)||'{}');
+const smallImg=c=>c.image?c.image+'/low.webp':c.ptImg||'';
 function fanPick(st){
- const l=(st.cards||[]).filter(c=>c.image),o=st.cardCount?.official||0;
+ const l=(st.cards||[]).filter(smallImg),o=st.cardCount?.official||0;
  const sec=o&&l.length>o+2?l.slice(o,o+3):[];
- return (sec.length===3?sec:[l[0],l[Math.floor(l.length/2)],l[l.length-1]]).filter(Boolean).map(c=>c.image+'/low.webp');
+ return (sec.length===3?sec:[l[0],l[Math.floor(l.length/2)],l[l.length-1]]).filter(Boolean).map(smallImg);
 }
 const fanHTML=urls=>`<span class="fan" aria-hidden="true">${urls.map(u=>`<img src="${esc(safeUrl(u))}" alt="" loading="lazy">`).join('')}</span>`;
 const backsHTML=(id,lazy)=>`<span class="fan" aria-hidden="true"${lazy?` data-fan="${esc(id)}"`:''}><i></i><i></i><i></i><b>${esc(id.toUpperCase())}</b></span>`;
@@ -1070,12 +1116,13 @@ const artHTML=(st)=>fans[st.id]?.length?fanHTML(fans[st.id]):backsHTML(st.id,!fa
 const fanObs='IntersectionObserver' in window?new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){fanObs.unobserve(e.target);loadFan(e.target)}},{rootMargin:'300px'}):null;
 async function loadFan(el,st){
  const id=el.dataset.fan;
- if(!fans[id]){try{fans[id]=fanPick(st||await getJSON(`${DEX}/sets/${encodeURIComponent(id)}`));if(fans[id].length)localStorage.setItem(FAN_KEY,JSON.stringify(fans))}catch(e){return}}
+ if(!fans[id]){try{st=st||await getJSON(`${DEX}/sets/${encodeURIComponent(id)}`);if(!(st.cards||[]).some(c=>c.image))await ptFill(st,st.cards||[]);fans[id]=fanPick(st);if(fans[id].length)localStorage.setItem(FAN_KEY,JSON.stringify(fans))}catch(e){return}}
  if(fans[id].length)el.outerHTML=fanHTML(fans[id]);else el.removeAttribute('data-fan');
 }
 function watchFans(root){for(const el of root.querySelectorAll('[data-fan]'))fanObs?fanObs.observe(el):loadFan(el)}
-const logoHTML=st=>st.logo?`<img src="${esc(safeUrl(st.logo))}.webp" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`
- :artHTML(st);
+const LOGO_ERR=`onerror="if(this.dataset.alt){this.src=this.dataset.alt;this.dataset.alt=''}else this.style.visibility='hidden'"`;
+const logoHTML=(st,alt='')=>{const b=ptLogo(st),src=st.logo?st.logo+'.webp':b,alt2=st.logo?b:'';
+ return src?`<img src="${esc(safeUrl(src))}" alt="${esc(alt)}" loading="lazy" data-alt="${esc(safeUrl(alt2))}" ${LOGO_ERR}>`:artHTML(st)};
 function setRowHTML(st,own){
  const total=st.cardCount?.total||0,n=own?.ids.size||0;
  return `<button class="setrow" data-set="${esc(st.id)}"><span class="logo">${logoHTML(st)}</span><span class="nm"><b>${esc(st.name)}</b>
@@ -1095,6 +1142,7 @@ async function showSetsHome(){
    <div class="setgrid">${sets.map(st=>setRowHTML(st,own.get(st.id))).join('')}</div></section>`;
  }).join('')||'<p class="hint">No set by that name.</p>';
  watchFans($('#mySets'));watchFans($('#allSets'));
+ if(!ptc.sets)ptSets().then(l=>{if(l.length&&!$('#setsHome').hidden)showSetsHome()}); // backup logos, first time only
 }
 $('#setQ').addEventListener('input',showSetsHome);
 let setCards=[],setFilter='all',setInfo=null;
@@ -1103,19 +1151,20 @@ async function openSet(id){
  v.innerHTML='<button class="btn ghost" data-back>← All sets</button><p class="hint">Loading the cards…</p>';scrollTo(0,0);
  try{setInfo=await getJSON(`${DEX}/sets/${encodeURIComponent(id)}`)}catch(e){v.innerHTML='<button class="btn ghost" data-back>← All sets</button><p class="hint">Could not load this set. Check your connection.</p>';return}
  setCards=(setInfo.cards||[]);setFilter='all';drawSet();
+ const st=setInfo;ptFill(st,setCards).then(n=>{if(n&&setInfo===st&&!$('#setView').hidden)drawSet()});
 }
 function drawSet(){
  const st=setInfo,owned=new Map(S.cards.filter(i=>i.card.src==='dex').map(i=>[i.card.id.slice(4),i]));
  const have=setCards.filter(c=>owned.has(c.id)).length,total=setCards.length;
  const list=setCards.filter(c=>setFilter==='all'||(setFilter==='have')===owned.has(c.id));
  $('#setView').innerHTML=`<button class="btn ghost" data-back>← All sets</button>
-  <div class="sethead">${st.logo?`<img src="${esc(safeUrl(st.logo))}.webp" alt="${esc(st.name)} logo">`:(fans[st.id]||(fans[st.id]=fanPick(st)),artHTML(st))}<div>
+  <div class="sethead">${st.logo||ptLogo(st)?logoHTML(st,st.name+' logo'):(fans[st.id]?.length||(fans[st.id]=fanPick(st)),artHTML(st))}<div>
    <h2>${esc(st.name)}</h2><p class="hint" style="margin:4px 0">${esc(st.serie?.name||'')}${st.releaseDate?' · released '+esc(st.releaseDate):''} · ${total} cards printed${st.cardCount?.official&&st.cardCount.official!==total?` (${st.cardCount.official} numbered, plus secret rares)`:''}</p>
    <b>You have ${have} of ${total}</b><div class="prog" style="max-width:320px;margin-top:6px"><i style="width:${have/Math.max(total,1)*100}%"></i></div></div></div>
   <div class="chips">${[['all','All cards'],['have','I have'],['miss','Still need']].map(([k,l])=>`<button class="chip" data-sf="${k}" aria-pressed="${setFilter===k}">${l}</button>`).join('')}</div>
   <div class="grid settiles">${list.map(c=>{const it=owned.get(c.id);return `<button class="tile${it?'':' miss'}" data-card="${esc(c.id)}" aria-label="${esc(c.name)} #${esc(c.localId)}${it?', you have it':''}">
    ${it?`<span class="own">✓${it.qty>1?' ×'+it.qty:''}</span>`:''}
-   ${c.image?`<img src="${esc(safeUrl(c.image))}/low.webp" alt="" loading="lazy">`:`<div class="ph">${esc(c.name)}</div>`}
+   ${smallImg(c)?`<img src="${esc(safeUrl(smallImg(c)))}" alt="" loading="lazy">`:`<div class="ph">${esc(c.name)}</div>`}
    <span class="nm">${esc(c.name)}</span><span class="meta"><span>#${esc(c.localId)}</span></span></button>`}).join('')||'<p class="hint">Nothing here yet.</p>'}</div>`;
 }
 const dlg2=$('#dlg2');
@@ -1204,6 +1253,17 @@ $('#importFile').addEventListener('change',async e=>{
  e.target.value='';
 });
 
+// Cards saved without a picture: borrow one from the backup source
+(async()=>{
+ const miss=S.cards.filter(i=>i.card.src==='dex'&&!i.card.img&&cardSetId(i.card));if(!miss.length)return;
+ let sets;try{sets=await getSets()}catch(e){return}
+ const by=new Map();for(const i of miss){const k=cardSetId(i.card);by.set(k,[...(by.get(k)||[]),i])}
+ let n=0;
+ for(const[k,items]of by){const st=sets.get(k);if(!st)continue;
+  const cs=items.map(i=>({localId:i.card.number,name:i.card.name,i}));await ptFill(st,cs);
+  for(const c of cs)if(c.ptImg){c.i.card.img=c.ptImg;c.i.card.imgL=bigImg(c.ptImg);n++}}
+ if(n){save();render()}
+})();
 go(location.hash==='#scan'?'add':location.hash==='#sets'?'sets':'col');
 render();
 }
