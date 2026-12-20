@@ -159,8 +159,9 @@ label.f{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
 .extras{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:10px 14px;margin:0 0 14px}
 .fBtns{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .found.done{border-color:var(--good)}
-.fOpts{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap}.fOpts .f{flex:1 1 140px;margin:0}
-.nextbox{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 4px}.nextbox .f{flex:1 1 150px}.nextbox.on input,.nextbox.on select.set{border-color:var(--red,#e3350d)}
+.fOpts{grid-column:1/-1;display:flex;gap:6px 8px;flex-wrap:wrap;align-items:center}.fOpts .chips{margin:0}.fOpts .chip,.nextbox .chip{min-height:38px;padding:6px 12px}
+#dlgType .dlg{display:grid;grid-template-columns:1fr;gap:10px;max-width:360px}#dlgType img{width:140px;margin:0 auto;border-radius:8px}#dlgType .btn{width:100%}
+.nextbox{display:grid;gap:6px;margin:0 0 6px}.nextbox .chips{margin:0}
 .notetag{position:absolute;bottom:52px;right:6px;background:#ffcb05;color:#16181d;border-radius:8px;padding:0 6px;font-size:12px;font-weight:700}
 .camctl{margin-top:10px;align-items:center}
 .setlock{display:grid;gap:6px;margin:0 0 4px}.setlock .row{flex-wrap:nowrap;gap:8px}.setlock input{flex:1;min-width:0}
@@ -279,10 +280,12 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
      <p class="hint" id="lockMsg" style="margin:0" aria-live="polite"></p>
     </div>
     <div class="nextbox" id="nextbox">
-     <label class="f">Type of card<select id="nextType"><option value="">Usual type</option><option value="normal">Regular</option><option value="holofoil">Holo</option><option value="reverseHolofoil">Reverse holo</option><option value="1st">1st edition</option></select></label>
-     <label class="f">Note (optional)<input type="text" id="nextNote" maxlength="120" placeholder="e.g. From Grandma, Christmas 2026" autocomplete="off" enterkeyhint="done"></label>
+     <span class="f" id="nextLbl">Adding cards as</span>
+     <div class="chips" id="nextType" role="group" aria-labelledby="nextLbl">
+      <button type="button" class="chip" data-type="">Usual type</button><button type="button" class="chip" data-type="normal">Regular</button><button type="button" class="chip" data-type="holofoil">Holo</button><button type="button" class="chip" data-type="reverseHolofoil">Reverse holo</button><button type="button" class="chip" data-type="1st">1st edition</button>
+     </div>
+     <p class="hint" id="nextHint" style="margin:0"></p>
     </div>
-    <p class="hint" style="margin:0 0 6px">These apply to every card you scan or add below until you change them. You can change each card afterwards too.</p>
     <button class="btn red" id="camStart">Start scanner</button>
     <div id="camWrap" hidden>
      <div class="camc"><div class="cam"><video id="cam" playsinline muted autoplay></video><div class="guide" id="guide"></div></div></div>
@@ -290,7 +293,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
       <img id="fImg" alt="">
       <div class="fInfo"><b id="fName"></b><span class="hint" id="fMeta"></span><span class="price" id="fPrice"></span></div>
       <div class="fBtns"><button class="btn" id="fAdd">Add</button><button class="btn ghost" id="fNo">Not it</button><button class="btn ghost" id="fUndo" hidden>Undo</button></div>
-      <div class="fOpts"><label class="f">Type<select id="fType"></select></label><label class="f">Note<input type="text" id="fNote" maxlength="120" placeholder="Add a note (optional)" autocomplete="off" enterkeyhint="done"></label></div>
+      <div class="fOpts"><span class="hint">Type:</span><div class="chips" id="fTypes" role="group" aria-label="Type of card"></div></div>
      </div>
      <button class="btn red snapbtn" id="snap">Scan this card</button>
      <div class="row camctl">
@@ -362,12 +365,13 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
 
 <dialog id="dlg"></dialog>
 <dialog id="dlg2"></dialog>
+<dialog id="dlgType"></dialog>
 <div class="toast" id="toast" role="status"></div>
 
 <script>
 {
 // Home-screen apps keep an old copy of the page: on open, fetch a fresh one and reload if the build differs
-const BUILD='2026-12-20e';
+const BUILD='2026-12-20f';
 async function checkUpdate(){
  try{const t=await (await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'})).text();
   const m=t.match(/const BUILD='([^']+)'/);
@@ -527,9 +531,16 @@ const search=(name,num)=>findCards({names:[name],num});
 const VPREF=['holofoil','normal','reverseHolofoil','1stEditionHolofoil','unlimitedHolofoil','1stEditionNormal'];
 const pickVariant=c=>{const v=Object.keys(c.tcg?.variants||{});return VPREF.find(k=>v.includes(k))||v[0]||''};
 const TYPE_KEYS={normal:['normal','unlimited'],holofoil:['holofoil','unlimitedHolofoil'],reverseHolofoil:['reverseHolofoil'],'1st':['1stEditionHolofoil','1stEditionNormal']};
-function chooseVariant(c,pref){ // the user's pick ("Holo"), matched to the price list's names when it has one
+function chooseVariant(c,pref){ // the user's pick ("Holo"), matched to the price list's names; a card that isn't made that way gets its usual type
  if(!pref)return pickVariant(c);if(!TYPE_KEYS[pref])return pref;
- const v=c.tcg?.variants||{};return TYPE_KEYS[pref].find(k=>v[k])||TYPE_KEYS[pref][0];
+ const v=c.tcg?.variants||{},k=TYPE_KEYS[pref].find(k=>v[k]);
+ return k||(Object.keys(v).length?pickVariant(c):TYPE_KEYS[pref][0]);
+}
+const typeName=k=>VARIANT_NAMES[k]||k||'Regular';
+function typeList(c){ // the types this card is sold as (with a price), or every type when no prices are listed
+ const v=c.tcg?.variants||{},keys=Object.keys(v);
+ const ord=['normal','unlimited','holofoil','unlimitedHolofoil','reverseHolofoil','1stEditionNormal','1stEditionHolofoil'],o=k=>(ord.indexOf(k)+1)||99;
+ return (keys.length?keys.sort((a,b)=>o(a)-o(b)):['normal','holofoil','reverseHolofoil']).map(k=>({k,p:v[k]?(v[k].market??v[k].mid):null}));
 }
 function typeOptions(c,cur){ // every type, the ones with a price first (and their price shown)
  const v=c.tcg?.variants||{},keys=Object.keys(v),all=[...keys];
@@ -548,16 +559,17 @@ const usdValue=it=>{const p=unitPrice(it);return p&&p.cur==='USD'?p.n*it.qty:0};
 let lastAdd=null; // for Undo: {uid, wasNew}
 function addCard(card,o={}){
  undone=false;
- const pref=o.variant??S.ui.nextType??'',variant=TYPE_KEYS[pref]||!pref?chooseVariant(card,pref):pref,note=(o.note??S.ui.nextNote??'').trim();
+ const pref=o.variant??S.ui.nextType??'',variant=TYPE_KEYS[pref]||!pref?chooseVariant(card,pref):pref,note=(o.note||'').trim(),tn=typeList(card).length>1||variant!==pickVariant(card)?' · '+typeName(variant):'';
+ const miss=TYPE_KEYS[pref]&&!TYPE_KEYS[pref].includes(variant)?` (this card doesn't come as ${typeName(TYPE_KEYS[pref][0]).toLowerCase()})`:'',tm=tn+miss;
  const ex=S.cards.find(i=>i.card.id===card.id&&i.variant===variant); // a reverse holo is kept apart from the regular one
  if(!o.quiet)ding();
  if(ex){const prevNote=ex.note;ex.qty++;if(note&&!(ex.note||'').includes(note))ex.note=ex.note?ex.note+'; '+note:note;(ex.log=ex.log||[]).push(Date.now());
-  lastAdd={uid:ex.uid,wasNew:false,card,variant,note,prevNote};save();render();if(!o.quiet)toast(`Another ${card.name} added — you have ${ex.qty}`);return}
+  lastAdd={uid:ex.uid,wasNew:false,card,variant,note,prevNote};save();render();if(!o.quiet)toast(`Another ${card.name}${tm} added — you have ${ex.qty}`);return}
  const uid=Date.now().toString(36)+Math.random().toString(36).slice(2,6);
  S.cards.push({uid,card,variant,vUser:!!pref,note,qty:1,cond:CONDITIONS[0],themes:[],added:Date.now(),priced:Date.now()});
  lastAdd={uid,wasNew:true,card,variant,note};save();render();if(o.quiet)return;
  const pa=protectAdvice(S.cards[S.cards.length-1]);
- toast(pa.lvl===2?`${card.name} added. It's a special one: put it in a sleeve and hard toploader.`:pa.lvl===1?`${card.name} added. Give it a soft sleeve before the binder.`:`${card.name} added to the binder`);
+ toast(pa.lvl===2?`${card.name}${tm} added. It's a special one: put it in a sleeve and hard toploader.`:pa.lvl===1?`${card.name}${tm} added. Give it a soft sleeve before the binder.`:`${card.name}${tm} added to the binder`);
 }
 function undoAdd(){
  if(!lastAdd)return null;const it=S.cards.find(i=>i.uid===lastAdd.uid);
@@ -748,7 +760,7 @@ function drawDlg(){
      <label class="f">Condition<select data-act="cond">${CONDITIONS.map(x=>`<option ${x===it.cond?'selected':''}>${x}</option>`).join('')}</select></label>
     </div>
     <label class="f">Type of card<select data-act="variant">${typeOptions(c,it.variant)}</select></label>
-    <label class="f">Note<textarea data-act="note" rows="2" maxlength="300" placeholder="Where it came from, who gave it, a trade…">${esc(it.note||'')}</textarea></label>
+    ${it.note?`<label class="f">Note<textarea data-act="note" rows="2" maxlength="300">${esc(it.note)}</textarea></label>`:''}
     <p class="hint" style="margin:0">Added ${addedText(it)}</p></div>
    <div class="sec"><h3>Themes</h3>
     <div class="chips" style="margin:0">${S.themes.map(t=>`<button class="chip" data-act="theme" data-t="${esc(t)}" aria-pressed="${it.themes.includes(t)}">${esc(t)}</button>`).join('')}</div>
@@ -819,13 +831,31 @@ function showResults(list,title,hint){
    <span class="nm">${esc(c.name)}</span><span class="meta"><span>${esc(c.set.name)} · ${esc(c.number)}${c.set.total?'/'+esc(c.set.total):''}</span><span class="price">${p!=null?usd(p):c.cm.trend!=null?eur(c.cm.trend):'—'}</span></span></button>`;
  }).join('');
 }
-$('#results').addEventListener('click',e=>{const t=e.target.closest('[data-i]');if(t)addCard(lastResults[+t.dataset.i])});
+function addPicked(card){ // from the search results: ask which type when the card comes in more than one and none is set above
+ const types=typeList(card);
+ if(S.ui.nextType||types.length<2)return addCard(card);
+ const d=$('#dlgType');
+ d.innerHTML=`<form method="dialog" class="dlg"><h2 style="font-size:22px;margin:0">Which type is yours?</h2>
+  ${card.img?`<img src="${esc(safeUrl(card.img))}" alt="">`:''}<p class="hint" style="margin:0">${esc(card.name)} · ${esc(card.set.name)} ${esc(card.number)}. <b>Holo</b>: the picture is shiny. <b>Reverse holo</b>: everything but the picture is shiny.</p>
+  ${types.map(({k,p})=>`<button class="btn" value="${esc(k)}">${esc(typeName(k))}${p!=null?' · '+usd(p):''}</button>`).join('')}
+  <button class="btn ghost" value="">Cancel</button></form>`;
+ d.onclose=()=>{if(d.returnValue)addCard(card,{variant:d.returnValue})};d.returnValue='';d.showModal();
+}
+$('#results').addEventListener('click',e=>{const t=e.target.closest('[data-i]');if(t)addPicked(lastResults[+t.dataset.i])});
 
 $('#manual').addEventListener('submit',async e=>{
  e.preventDefault();const n=$('#mName').value.trim(),num=$('#mNum').value.trim();
  if(!n)return $('#mName').focus();
  showResults([],'Searching…','Looking up '+n+'…');
- try{const r=await search(n,num);showResults(r,r.length>=24?`Newest ${r.length} cards named “${n}”`:r.length?`${r.length} match${r.length>1?'es':''} for “${n}”`:'No matches',r.length>=24?'Not here? Add the number from the bottom corner to find the exact one.':r.length?'Tap the card that looks exactly like yours. Check the set symbol and number.':'Check the spelling, or leave the number blank.')}
+ if(lock?.cards){ // a set is chosen: look there first
+  const words=n.toLowerCase().split(/\s+/).filter(Boolean),q=plain(n).replace(/[^a-z0-9]/g,'');
+  let L=lock.cards.map(c=>({c,s:plain(c.name).replace(/[^a-z0-9]/g,'').includes(q)?1:nameScore(c.name,words)})).filter(x=>x.s>=.7);
+  if(num)L=L.filter(x=>normNum(x.c.localId)===normNum(num));
+  L.sort((a,b)=>b.s-a.s||numKey(a.c.localId)-numKey(b.c.localId));
+  if(L.length){try{const full=(await Promise.all(L.slice(0,24).map(x=>dexOnce(x.c.id).catch(()=>null)))).filter(Boolean);
+   if(full.length)return showResults(full,`${full.length} match${full.length>1?'es':''} for “${n}” in ${lock.name}`,`Only ${lock.name} cards are shown. Tap “Any set” at the top to search every set.`)}catch(e){}}
+ }
+ try{const r=await search(n,num);if(lock?.cards&&r.length)return showResults(r,`No “${n}” in ${lock.name}. Matches from every set:`,'Check the set symbol at the bottom of your card, or tap “Any set” at the top.');showResults(r,r.length>=24?`Newest ${r.length} cards named “${n}”`:r.length?`${r.length} match${r.length>1?'es':''} for “${n}”`:'No matches',r.length>=24?'Not here? Add the number from the bottom corner to find the exact one.':r.length?'Tap the card that looks exactly like yours. Check the set symbol and number.':'Check the spelling, or leave the number blank.')}
  catch(err){showResults([],'Could not reach the card database','Check your internet connection and try again.')}
 });
 
@@ -933,7 +963,7 @@ function drawLock(){
  $('#lockClear').hidden=!lock;$('#setlock').classList.toggle('on',!!lock);
  const own=[...ownedSets().entries()].sort((a,b)=>b[1].ids.size-a[1].ids.size).slice(0,4);
  $('#lockChips').innerHTML=own.map(([id,o])=>`<button type="button" class="chip" data-lock="${esc(id)}" data-name="${esc(o.name||id)}" aria-pressed="${lock?.id===id}">${esc(o.name||id)}</button>`).join('');
- $('#lockMsg').textContent=!lock?'Scanning cards from any set.':!lock.cards?`Loading ${lock.name}…`:`Only ${lock.name} cards (${lock.cards.length}) will be matched. If a card isn't from this set, the scanner looks in every set.`;
+ $('#lockMsg').textContent=!lock?'Scanning cards from any set.':!lock.cards?`Loading ${lock.name}…`:`Scanning and searching only ${lock.name} (${lock.cards.length} cards). A card that clearly isn't from this set is shown as a suggestion, never added on its own.`;
 }
 let lockSets=null;
 async function fillLockList(){
@@ -1283,7 +1313,7 @@ async function lockedByName(){
  let list;try{list=(await Promise.all(r.slice(0,6).map(c=>dexOnce(c.id).catch(()=>null)))).filter(Boolean)}catch(e){list=[]}
  if(!list.length)return camMsg('Could not reach the card database. Check the connection.');
  const card=list[0];
- if(r.sure&&agree&&$('#autoAdd').checked){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added ${card.name}. Show the next card.`)}
+ if(r.sure&&agree&&$('#autoAdd').checked){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added${addedAs()}. Show the next card.`)}
  if(list.length>1)showResults(list,'Is it one of these?','Best match first. Tap yours if the first one isn\'t it.');
  pending={card,key};showFound(card,false);camMsg('Is this the card?');
 }
@@ -1312,7 +1342,7 @@ async function readFrame(){
     const{list,n}=byDigits(m,rawNums),card=list[0],key='name:'+w;
     if(!n&&recentNames.filter(l=>l.includes(w)).length<2)continue;
     recentNames=[];
-    if(n===1&&$('#autoAdd').checked){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added ${card.name}. Show the next card.`)}
+    if(n===1&&$('#autoAdd').checked){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added${addedAs()}. Show the next card.`)}
     showResults(list,`Cards named “${card.name}”`,n?'Best match first. Tap yours if the first one isn\'t it.':"Couldn't read the number, so pick the print that matches yours.");
     pending={card,key};showFound(card,false);
     return camMsg(n?'Is this the card?':"Couldn't read the number. Is it this print? If not, tap Not it and pick from the matches.");
@@ -1336,14 +1366,14 @@ async function readFrame(){
  if(!m.length)return camMsg(`Read ${key} but couldn't find it. Hold the card steady in good light.`);
  if(!hits.length&&stableN<(words.length?5:3))return camMsg(`Reading… ${key}`); // a number alone must read the same repeatedly
  // adding without asking needs the name to agree (or no name read at all): tiny numbers do get misread
- const sure=m.locked?!!m.sure||(m.length===1&&!words.length):hits.length===1||(m.length===1&&!words.length),card=hits[0]||m[0];
+ const sure=lock&&!m.locked?false:m.locked?!!m.sure||(m.length===1&&!words.length):hits.length===1||(m.length===1&&!words.length),card=hits[0]||m[0]; // with a set chosen, a card from another set is only ever suggested
  if(!sure)showResults(m,'Possible matches','More than one card has this number. Tap yours, or use Add for the best guess.');
- if($('#autoAdd').checked&&sure){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added ${card.name}. Show the next card.`)}
- pending={card,key};showFound(card,false);camMsg('Is this the card?');
+ if($('#autoAdd').checked&&sure){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added${addedAs()}. Show the next card.`)}
+ pending={card,key};showFound(card,false);camMsg(lock&&!m.locked?`This doesn't look like a ${lock.name} card. Is it this one from ${card.set.name}?`:'Is this the card?');
 }
 function showFound(c,done){
  const vk=done&&lastAdd?lastAdd.variant:chooseVariant(c,S.ui.nextType||''),v=c.tcg.variants[vk],p=v?(v.market??v.mid):null;
- $('#fType').innerHTML=typeOptions(c,vk);$('#fNote').value=done&&lastAdd?lastAdd.note||'':S.ui.nextNote||'';
+ drawFTypes(c,vk);
  $('#fImg').src=safeUrl(c.img);$('#fName').textContent=c.name;
  $('#fMeta').textContent=`${c.set.name} · ${c.number}${c.set.total?'/'+c.set.total:''}`;
  $('#fPrice').textContent=p!=null?usd(p):c.cm.trend!=null?eur(c.cm.trend):'No price listed';
@@ -1354,19 +1384,25 @@ $('#camStart').addEventListener('click',()=>{wakeSound();startCam()});
 $('#snap').addEventListener('click',forceScan);
 document.querySelector('.cam').addEventListener('click',forceScan);
 $('#camStop').addEventListener('click',stopCam);
-$('#fAdd').addEventListener('click',()=>{if(!pending)return;addCard(pending.card,{variant:$('#fType').value,note:$('#fNote').value});addedKey=pending.key;showFound(pending.card,true);pending=null;camMsg('Added! Show the next card.')});
-function fixLast(){ // changing the type or note just after a card went in: take it out and put it back as asked
- if(!$('#found').classList.contains('done')||!lastAdd)return;
- const card=lastAdd.card;undoAdd();addCard(card,{variant:$('#fType').value,note:$('#fNote').value,quiet:true});
- const v=card.tcg.variants[lastAdd.variant],p=v?(v.market??v.mid):null;if(p!=null)$('#fPrice').textContent=usd(p);
- camMsg(`Saved: ${card.name}, ${VARIANT_NAMES[lastAdd.variant]||lastAdd.variant}${lastAdd.note?' · “'+lastAdd.note+'”':''}.`);
+$('#fAdd').addEventListener('click',()=>{if(!pending)return;addCard(pending.card,{variant:$('#fTypes [aria-pressed=true]')?.dataset.type});addedKey=pending.key;showFound(pending.card,true);pending=null;camMsg(`Added${addedAs()}. Show the next card.`)});
+function drawFTypes(c,vk){
+ $('#fTypes').innerHTML=typeList(c).map(({k,p})=>`<button type="button" class="chip" data-type="${esc(k)}" aria-pressed="${k===vk}">${esc(typeName(k))}${p!=null?' '+usd(p):''}</button>`).join('');
 }
-$('#fType').addEventListener('change',()=>{fixLast();if(pending){const v=pending.card.tcg.variants[$('#fType').value],p=v?(v.market??v.mid):null;$('#fPrice').textContent=p!=null?usd(p):'No price for this type'}});
-$('#fNote').addEventListener('change',fixLast);
-$('#nextType').value=S.ui.nextType||'';$('#nextNote').value=S.ui.nextNote||'';
-const drawNext=()=>$('#nextbox').classList.toggle('on',!!(S.ui.nextType||S.ui.nextNote));drawNext();
-$('#nextType').addEventListener('change',e=>{S.ui.nextType=e.target.value;save();drawNext()});
-$('#nextNote').addEventListener('change',e=>{S.ui.nextNote=e.target.value.trim();save();drawNext()});
+const addedAs=()=>lastAdd?` ${lastAdd.card.name} as ${typeName(lastAdd.variant)}`:'';
+$('#fTypes').addEventListener('click',e=>{
+ const b=e.target.closest('[data-type]');if(!b)return;const k=b.dataset.type;
+ $('#fTypes').querySelectorAll('.chip').forEach(x=>x.setAttribute('aria-pressed',x===b));
+ const c=$('#found').classList.contains('done')?lastAdd?.card:pending?.card;if(!c)return;
+ const v=c.tcg.variants[k],p=v?(v.market??v.mid):null;$('#fPrice').textContent=p!=null?usd(p):'No price for this type';
+ if($('#found').classList.contains('done')&&lastAdd&&lastAdd.variant!==k){ // already added: swap it to the type picked
+  undoAdd();addCard(c,{variant:k,quiet:true});camMsg(`Changed to${addedAs()}.`);
+ }
+});
+const NEXT_HINT={'':'Uses the most common type for each card. You can tap the type after each scan to change it.',normal:'Every card you add is saved as a regular (non-shiny) card.',
+ holofoil:'Every card you add is saved as holo (shiny picture), if the card comes that way.',reverseHolofoil:'Every card you add is saved as reverse holo (shiny everywhere except the picture), if the card comes that way.','1st':'Every card you add is saved as 1st edition, if the card comes that way.'};
+function drawNext(){const t=S.ui.nextType||'';$('#nextType').querySelectorAll('.chip').forEach(x=>x.setAttribute('aria-pressed',x.dataset.type===t));$('#nextHint').textContent=NEXT_HINT[t]||''}
+drawNext();
+$('#nextType').addEventListener('click',e=>{const b=e.target.closest('[data-type]');if(!b)return;S.ui.nextType=b.dataset.type;save();drawNext()});
 $('#fUndo').addEventListener('click',()=>{
  const it=undoAdd();undone=true;$('#found').hidden=true;pending=null; // addedKey stays, so the same card isn't re-added while it's still in view
  camMsg(it?`Took ${it.card.name} back out. Move it away and show the next card (or tap to scan it again).`:'Nothing to undo.');
