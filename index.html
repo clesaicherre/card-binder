@@ -148,6 +148,8 @@ label.f{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
 .fBtns{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .found.done{border-color:var(--good)}
 .camctl{margin-top:10px;align-items:center}
+.setlock{display:grid;gap:6px;margin:0 0 4px}.setlock .row{flex-wrap:nowrap;gap:8px}.setlock input{flex:1;min-width:0}
+.setlock .chips{margin:0}.setlock.on input{border-color:var(--red,#e3350d);font-weight:700}
 .tog{display:flex;align-items:center;gap:8px;min-height:44px;font-weight:500}
 .tog input{width:22px;height:22px;accent-color:var(--red)}
 
@@ -252,6 +254,13 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
   <div class="scan">
    <div class="panel">
     <h2>Scan a card</h2>
+    <div class="setlock" id="setlock">
+     <label class="f" for="lockQ">Which set are these cards from? <span class="hint" style="font-weight:400">Optional, but picking one makes scanning much more accurate.</span></label>
+     <div class="row"><input type="search" id="lockQ" list="lockList" placeholder="Any set. Type to pick one, e.g. Delta Reign" autocomplete="off" enterkeyhint="done"><button class="btn ghost" id="lockClear" type="button" hidden>Any set</button></div>
+     <datalist id="lockList"></datalist>
+     <div class="chips" id="lockChips"></div>
+     <p class="hint" id="lockMsg" style="margin:0" aria-live="polite"></p>
+    </div>
     <button class="btn red" id="camStart">Start scanner</button>
     <div id="camWrap" hidden>
      <div class="camc"><div class="cam"><video id="cam" playsinline muted autoplay></video><div class="guide" id="guide"></div></div></div>
@@ -333,7 +342,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
 <script>
 {
 // Home-screen apps keep an old copy of the page: on open, fetch a fresh one and reload if the build differs
-const BUILD='2026-12-13d';
+const BUILD='2026-12-20a';
 async function checkUpdate(){
  try{const t=await (await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'})).text();
   const m=t.match(/const BUILD='([^']+)'/);
@@ -719,8 +728,85 @@ function parseOCR(text){
  return{num:n?.num||'',total:n?.total||null,words:words.slice(0,4)};
 }
 /* Look up a scanned card: number + set size is the strongest clue; the name breaks ties. */
+/* ---------- scanning one set: only that set's cards can match, so half-read names and numbers are enough ---------- */
+let lock=null; // {id,name,cards:[{id,localId,name}],official}
+const GENERIC=new Set('ex gx vmax vstar mega team the and break prism star tag rocket rockets radiant shiny dark light'.split(' '));
+function lev(a,b){if(a===b)return 0;let p=[...Array(b.length+1).keys()];
+ for(let i=1;i<=a.length;i++){const q=[i];for(let j=1;j<=b.length;j++)q[j]=Math.min(p[j]+1,q[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=q}return p[b.length]}
+const plain=x=>String(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+function nameScore(name,words){ // 0..1: how well the words read fit this card's name
+ const toks=plain(name).split(/[^a-z0-9']+/).map(t=>t.replace(/'s?$/,'')).filter(t=>t.length>=3&&!GENERIC.has(t));
+ const all=plain(name).replace(/[^a-z]/g,'');if(all.length>=5&&!toks.includes(all))toks.push(all);
+ let best=0;
+ for(const w0 of words){const w=plain(w0).replace(/[^a-z]/g,'');if(w.length<3)continue;
+  for(const t of toks){
+   if(w.length<4&&w!==t)continue;
+   const sim=1-lev(w,t)/Math.max(w.length,t.length);
+   const cut=w.length>=4&&t.startsWith(w)?.6+.4*w.length/t.length:0; // read cut short: "golisop"
+   best=Math.max(best,sim,cut)}}
+ return best;
+}
+function matchLocked(num,total,words,raws=[],kind=''){
+ // kind: "VMAX", "ex"... read beside the name, to put that card ahead of others with the same name
+ const kre=kind?new RegExp('(^|\\s)'+kind+'(\\s|$)',kind==='ex'?'':'i'):null;
+ const L=lock.cards,sc=new Map(L.map(c=>{const s=words.length?nameScore(c.name,words):0;return[c,s+(s>=.7&&kre?.test(c.name)?.05:0)]}));
+ const byName=L.filter(c=>sc.get(c)>=.7).sort((a,b)=>sc.get(b)-sc.get(a));
+ const digits=raws.map(t=>t.replace(/[Oo](?=\d)|(?<=\d)[Oo]/g,'0').replace(/[^0-9]+/g,' ')).join(' ');
+ const inDigits=c=>/^\d+$/.test(c.localId)&&lock.official>0&&new RegExp('(?<!\\d)0*'+normNum(c.localId)+' ?'+lock.official).test(digits);
+ let list=[],sure=false;
+ let c=num?L.find(x=>normNum(x.localId)===normNum(num)):null;
+ // a different set size printed ("011/103" with a /196 set chosen) and a name that doesn't fit: not from this set
+ if(c&&total&&lock.official&&total!==lock.official&&total!==L.length&&!(sc.get(c)>=.7))c=null;
+ if(c){
+  const s=sc.get(c),best=byName[0];
+  if(!words.length||s>=.7){list=[c,...byName.filter(x=>x!==c)];sure=s>=.7}
+  else if(best&&sc.get(best)>=.75)list=[best,c,...byName.slice(1).filter(x=>x!==c)]; // the number was probably misread
+  else list=[c,...byName];
+ }else{
+  const d=byName.filter(inDigits);list=[...d,...byName.filter(x=>!d.includes(x))];
+  const b=list[0],second=byName.find(x=>x!==b);
+  sure=!!b&&((d.length===1&&sc.get(b)>=.7)||(sc.get(b)>=.85&&!(second&&sc.get(second)>sc.get(b)-.1)));
+ }
+ return Object.assign(list.slice(0,12),{sure});
+}
+const dexMemo=new Map();
+const dexOnce=id=>dexMemo.get(id)||(dexMemo.set(id,dexCard(id).catch(e=>{dexMemo.delete(id);throw e})),dexMemo.get(id));
+async function setLock(id,name){
+ lookCache.clear();
+ if(!id){lock=null;S.ui.scanSet=null;save();return drawLock()}
+ S.ui.scanSet={id,name};save();lock={id,name,cards:null};drawLock();
+ try{const st=await getJSON(`${DEX}/sets/${encodeURIComponent(id)}`);if(lock?.id!==id)return;
+  lock.cards=(st.cards||[]).filter(c=>c.name&&c.localId);lock.official=st.cardCount?.official||0;drawLock()}
+ catch(e){if(lock?.id===id){lock=null;drawLock();$('#lockMsg').textContent=`Couldn't load ${name}. Scanning cards from any set for now.`}}
+}
+function drawLock(){
+ const q=$('#lockQ');if(document.activeElement!==q)q.value=lock?lock.name:'';
+ $('#lockClear').hidden=!lock;$('#setlock').classList.toggle('on',!!lock);
+ const own=[...ownedSets().entries()].sort((a,b)=>b[1].ids.size-a[1].ids.size).slice(0,4);
+ $('#lockChips').innerHTML=own.map(([id,o])=>`<button type="button" class="chip" data-lock="${esc(id)}" data-name="${esc(o.name||id)}" aria-pressed="${lock?.id===id}">${esc(o.name||id)}</button>`).join('');
+ $('#lockMsg').textContent=!lock?'Scanning cards from any set.':!lock.cards?`Loading ${lock.name}…`:`Only ${lock.name} cards (${lock.cards.length}) will be matched. If a card isn't from this set, the scanner looks in every set.`;
+}
+let lockSets=null;
+async function fillLockList(){
+ if(lockSets)return;try{const m=await getSets();lockSets=[...m.values()].filter(x=>!isPocket(x)).reverse()}catch(e){return}
+ $('#lockList').innerHTML=lockSets.map(x=>`<option value="${esc(x.name)}"></option>`).join('');
+}
+$('#lockQ').addEventListener('focus',fillLockList);
+$('#lockQ').addEventListener('input',e=>{
+ const v=e.target.value.trim().toLowerCase();if(!lockSets)return fillLockList();
+ const x=lockSets.find(x=>x.name.toLowerCase()===v);if(x&&x.id!==lock?.id){e.target.blur();setLock(x.id,x.name)}
+ if(!v&&lock)setLock(null);
+});
+$('#lockQ').addEventListener('change',e=>{if(!e.target.value.trim()&&lock)setLock(null);else drawLock()});
+$('#lockClear').addEventListener('click',()=>setLock(null));
+$('#lockChips').addEventListener('click',e=>{const b=e.target.closest('[data-lock]');if(!b)return;b.dataset.lock===lock?.id?setLock(null):setLock(b.dataset.lock,b.dataset.name)});
 const lookCache=new Map();
-async function lookup(num,total,words,many=24){
+async function lookup(num,total,words,many=24,raws=rawNums,kind=''){
+ if(lock?.cards){ // only the chosen set; nothing there means the card is from another set, so look everywhere
+  const r=matchLocked(num,total,words,raws,kind);
+  if(r.length){const full=(await Promise.all(r.slice(0,8).map(c=>dexOnce(c.id).catch(()=>null)))).filter(Boolean);
+   if(full.length)return Object.assign(full,{sure:r.sure,locked:true})}
+ }
  const ck=num+'/'+total+'|'+words.join(',')+'|'+many;if(lookCache.has(ck))return lookCache.get(ck);
  let r=[];
  if(num)r=await findCards({names:words,num,total,limit:12});
@@ -852,7 +938,7 @@ async function scanPage(file){
    msg.textContent=`Reading card ${i+1} of ${pageItems.length}…`;
    if(it.empty){it.list=[];renderPage();continue}
    G=it.cell;let list=[],sure=false;
-   try{const r=await readCard(cv,[]),named=r.m.filter(c=>r.words.some(w=>c.name.toLowerCase().includes(w)));list=[...named,...r.m.filter(c=>!named.includes(c))].slice(0,10);sure=named.length>0}
+   try{const r=await readCard(cv,[]),named=r.m.filter(c=>r.words.some(w=>c.name.toLowerCase().includes(w)));list=r.m.locked?r.m.slice(0,10):[...named,...r.m.filter(c=>!named.includes(c))].slice(0,10);sure=r.m.locked?!!r.sure:named.length>0}
    catch(e){console.warn(e)}
    // ticked only when the name read agrees: a misread number alone can point at the wrong card
    it.list=list;it.on=sure;it.unsure=list.length>0&&!sure;renderPage();
@@ -970,6 +1056,7 @@ async function readCard(snap,raws){
  const SUFFIX=[['VMAX',/\bv\s?m?a?x\b|dynamax/i],['VSTAR',/vstar|v\s?star|star power/i],['GX',/\bgx\b/i],['ex',/\bex\b|\btera\b/],['V',/\bV\b/]].filter(([,re])=>re.test(top)).map(([x])=>x);
  const named=l=>l.filter(c=>words.some(w=>c.name.toLowerCase().includes(w)));
  let m=[];
+ if(lock?.cards){m=await lookup(n?.num||'',n?.total||null,words,24,raws,SUFFIX[0]||'');if(m.locked)return{n,words,m,sure:m.sure}}
  if(n){
   m=await lookup(n.num,n.total,words);
   if(words.length&&!named(m).length){const byName=await nameFirst(words,n);if(byName.length)m=byName}
@@ -999,15 +1086,30 @@ async function forceScan(){
    if(words[0]){$('#mName').value=words[0]}
    return camMsg("Still couldn't read this card. Try more light or less glare, or type its name in the search below.");
   }
-  const hits=named(m),card=hits[0]||m[0];
-  const what=n?`number ${n.num}/${n.total}`:`the name “${card.name}”`;
+  const hits=named(m),card=m.locked?m[0]:hits[0]||m[0];
+  const what=(n?`number ${n.num}/${n.total}`:`the name “${card.name}”`)+(lock&&!m.locked?` (not a ${lock.name} card, so found in another set)`:'');
   showResults(m,m.length>1?'Is it one of these?':'Match',`Read ${what}. Tap the exact card if the one under the camera isn't right.`);
   pending={card,key:n?n.num+'/'+n.total:'name:'+(words[0]||'')};showFound(card,false);
   camMsg(m.length>1?'Is this the card? If not, tap Not it and pick from the matches.':'Is this the card?');
  }catch(e){camMsg('Could not reach the card database. Check the connection.')}
  finally{busy=false;forcing=false;btn.disabled=false;g.classList.remove('snap')}
 }
-let recentNames=[];const badWords=new Set();
+let recentNames=[];const badWords=new Set();let lockVotes=[];
+// One set chosen and no number in view: the best fit for all recent reads, once two reads agree (or it's a clear fit)
+async function lockedByName(){
+ const words=[...new Set(recentNames.slice().reverse().flat())].filter(w=>w.length>=4);if(!words.length)return;
+ const r=matchLocked('',null,words,rawNums);if(!r.length)return;
+ const top=r[0],key='name:'+top.id;if(key===addedKey)return;
+ lockVotes.push(top.id);if(lockVotes.length>3)lockVotes.shift();
+ const agree=lockVotes.filter(x=>x===top.id).length>=2;if(!agree&&!r.sure)return;
+ recentNames=[];lockVotes=[];
+ let list;try{list=(await Promise.all(r.slice(0,6).map(c=>dexOnce(c.id).catch(()=>null)))).filter(Boolean)}catch(e){list=[]}
+ if(!list.length)return camMsg('Could not reach the card database. Check the connection.');
+ const card=list[0];
+ if(r.sure&&agree&&$('#autoAdd').checked){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added ${card.name}. Show the next card.`)}
+ if(list.length>1)showResults(list,'Is it one of these?','Best match first. Tap yours if the first one isn\'t it.');
+ pending={card,key};showFound(card,false);camMsg('Is this the card?');
+}
 const camIdle=()=>camMsg('Hold a card inside the frame: name in the top box, number in the bottom box. Not picking it up? Tap the picture.');
 // Copy the frame to a canvas first: zooming straight from the video uses a cheaper filter that blurs the tiny print.
 const frameC=document.createElement('canvas');
@@ -1023,6 +1125,7 @@ async function readFrame(){
   // and garbled number reads can still pick out the print.
   if(emptyN>=4&&emptyN%2===0){
    recentNames.push(await readName(v));if(recentNames.length>6)recentNames.shift();
+   if(lock?.cards)return lockedByName();
    // newest words first; a word read once still counts if the garbled number reads confirm one of its cards
    for(const w of [...new Set(recentNames.slice().reverse().flat())]){
     if(w.length<5||badWords.has(w)||'name:'+w===addedKey)continue;
@@ -1048,13 +1151,14 @@ async function readFrame(){
  let m;try{m=await lookup(n.num,n.total,words)}catch(e){return camMsg('Could not reach the card database. Check the connection.')}
  const named=l=>l.filter(c=>words.some(w=>c.name.toLowerCase().includes(w)));
  let hits=named(m);
- if(!hits.length&&words.length){ // the name disagrees, so the number may be misread: look for the name in sets of that size
+ if(m.locked)hits=m.sure?[m[0]]:[];
+ else if(!hits.length&&words.length){ // the name disagrees, so the number may be misread: look for the name in sets of that size
   try{const byName=await nameFirst(words,n);if(byName.length){m=byName;hits=normNum(byName[0].number)===normNum(n.num)?byName.slice(0,1):byName}}catch(e){}
  }
  if(!m.length)return camMsg(`Read ${key} but couldn't find it. Hold the card steady in good light.`);
  if(!hits.length&&stableN<(words.length?5:3))return camMsg(`Reading… ${key}`); // a number alone must read the same repeatedly
  // adding without asking needs the name to agree (or no name read at all): tiny numbers do get misread
- const sure=hits.length===1||(m.length===1&&!words.length),card=hits[0]||m[0];
+ const sure=m.locked?!!m.sure||(m.length===1&&!words.length):hits.length===1||(m.length===1&&!words.length),card=hits[0]||m[0];
  if(!sure)showResults(m,'Possible matches','More than one card has this number. Tap yours, or use Add for the best guess.');
  if($('#autoAdd').checked&&sure){addCard(card);addedKey=key;showFound(card,true);return camMsg(`Added ${card.name}. Show the next card.`)}
  pending={card,key};showFound(card,false);camMsg('Is this the card?');
@@ -1160,7 +1264,7 @@ function drawSet(){
  $('#setView').innerHTML=`<button class="btn ghost" data-back>← All sets</button>
   <div class="sethead">${st.logo||ptLogo(st)?logoHTML(st,st.name+' logo'):(fans[st.id]?.length||(fans[st.id]=fanPick(st)),artHTML(st))}<div>
    <h2>${esc(st.name)}</h2><p class="hint" style="margin:4px 0">${esc(st.serie?.name||'')}${st.releaseDate?' · released '+esc(st.releaseDate):''} · ${total} cards printed${st.cardCount?.official&&st.cardCount.official!==total?` (${st.cardCount.official} numbered, plus secret rares)`:''}</p>
-   <b>You have ${have} of ${total}</b><div class="prog" style="max-width:320px;margin-top:6px"><i style="width:${have/Math.max(total,1)*100}%"></i></div></div></div>
+   <b>You have ${have} of ${total}</b> <button class="btn ghost" data-scanset style="min-height:36px;padding:4px 12px;margin-left:6px">Scan cards from this set</button><div class="prog" style="max-width:320px;margin-top:6px"><i style="width:${have/Math.max(total,1)*100}%"></i></div></div></div>
   <div class="chips">${[['all','All cards'],['have','I have'],['miss','Still need']].map(([k,l])=>`<button class="chip" data-sf="${k}" aria-pressed="${setFilter===k}">${l}</button>`).join('')}</div>
   <div class="grid settiles">${list.map(c=>{const it=owned.get(c.id);return `<button class="tile${it?'':' miss'}" data-card="${esc(c.id)}" aria-label="${esc(c.name)} #${esc(c.localId)}${it?', you have it':''}">
    ${it?`<span class="own">✓${it.qty>1?' ×'+it.qty:''}</span>`:''}
@@ -1191,6 +1295,7 @@ dlg2.addEventListener('click',e=>{
 $('#vSets').addEventListener('click',e=>{
  const s=e.target.closest('[data-set]');if(s)return openSet(s.dataset.set);
  if(e.target.closest('[data-back]'))return showSetsHome();
+ if(e.target.closest('[data-scanset]')&&setInfo){setLock(setInfo.id,setInfo.name);return go('add')}
  const f=e.target.closest('[data-sf]');if(f){setFilter=f.dataset.sf;return drawSet()}
  const c=e.target.closest('[data-card]');if(c)previewCard(c.dataset.card);
 });
@@ -1201,6 +1306,7 @@ function go(v){
  $('#vCol').hidden=v!=='col';$('#vAdd').hidden=v!=='add';$('#vSets').hidden=v!=='sets';
  if(v!=='add'&&stream)stopCam();
  if(v==='sets')showSetsHome();
+ if(v==='add')drawLock();
  const h='#'+({add:'scan',sets:'sets'}[v]||'binder');
  if(location.hash!==h)history.replaceState(null,'','#'+h.slice(1));
 }
@@ -1264,6 +1370,7 @@ $('#importFile').addEventListener('change',async e=>{
   for(const c of cs)if(c.ptImg){c.i.card.img=c.ptImg;c.i.card.imgL=bigImg(c.ptImg);n++}}
  if(n){save();render()}
 })();
+if(S.ui.scanSet?.id)setLock(S.ui.scanSet.id,S.ui.scanSet.name);else drawLock();
 go(location.hash==='#scan'?'add':location.hash==='#sets'?'sets':'col');
 render();
 }
