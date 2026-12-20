@@ -134,7 +134,7 @@ label.f{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
 .pocket select{font:inherit;font-size:13px;max-width:100%;min-height:36px}
 .camc{text-align:center}
 .cam{position:relative;display:inline-block;line-height:0;max-width:100%;border-radius:14px;overflow:hidden;background:#000}
-.cam video{display:block;max-width:100%;max-height:62vh;width:auto;height:auto}
+.cam video{display:block;max-width:100%;max-height:62vh;width:auto;height:auto;object-fit:fill}
 .guide{position:absolute;border:3px solid var(--yel);border-radius:12px;box-shadow:0 0 0 9999px rgba(0,0,0,.45);transition:border-color .2s}
 .guide::before,.guide::after{content:"";position:absolute;left:4%;right:4%;height:13%;border:2px dashed rgba(255,255,255,.55);border-radius:6px}
 .guide::before{top:2%}.guide::after{bottom:2%}
@@ -299,6 +299,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
      <div class="row camctl">
       <label class="tog"><input type="checkbox" id="autoAdd"> Add automatically</label>
       <label class="tog"><input type="checkbox" id="sound"> Sound</label>
+      <label class="tog" id="steadyTog" hidden><input type="checkbox" id="steady"> Steady lens</label>
       <button class="btn ghost" id="zoomBtn" hidden>Zoom 2×</button>
       <button class="btn ghost" id="torch" hidden>Light</button>
       <button class="btn ghost" id="camStop">Stop scanner</button>
@@ -371,7 +372,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
 <script>
 {
 // Home-screen apps keep an old copy of the page: on open, fetch a fresh one and reload if the build differs
-const BUILD='2026-12-20f';
+const BUILD='2026-12-20g';
 async function checkUpdate(){
  try{const t=await (await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'})).text();
   const m=t.match(/const BUILD='([^']+)'/);
@@ -1145,8 +1146,9 @@ const getWorker=async()=>{
 };
 function placeGuide(){
  const v=$('#cam'),vw=v.videoWidth,vh=v.videoHeight;if(!vw)return;
+ v.style.aspectRatio=vw+'/'+vh; // the picture always fills the box, so the frame on screen is where the card is read
  let h=vh*.88,w=h*63/88;if(w>vw*.88){w=vw*.88;h=w*88/63}
- G={x:(vw-w)/2,y:(vh-h)/2,w,h};
+ G={x:(vw-w)/2,y:(vh-h)/2,w,h,vw,vh};
  Object.assign($('#guide').style,{left:G.x/vw*100+'%',top:G.y/vh*100+'%',width:w/vw*100+'%',height:h/vh*100+'%'});
 }
 function strip(v,y0,y1,x0=0,x1=1,filter='grayscale(1) contrast(1.6)',W=1200,g=G){
@@ -1207,7 +1209,7 @@ async function startCam(){
  // Use the main lens on its own so the view stays put.
  try{
   const label=stream.getVideoTracks()[0]?.label||'';
-  if(/dual|triple/i.test(label)){
+  if(S.ui.steady&&/dual|triple/i.test(label)){
    const main=(await navigator.mediaDevices.enumerateDevices()).find(d=>d.kind==='videoinput'&&/^back camera$/i.test(d.label.trim()));
    if(main){const s2=await navigator.mediaDevices.getUserMedia({audio:false,video:{deviceId:{exact:main.deviceId},...size}}).catch(()=>null);
     if(s2){stream.getTracks().forEach(t=>t.stop());stream=s2}}
@@ -1219,6 +1221,7 @@ async function startCam(){
  if(!v.videoWidth)await new Promise(r=>v.addEventListener('loadedmetadata',r,{once:true}));
  placeGuide();
  const tr=stream.getVideoTracks()[0],caps=tr.getCapabilities?.()||{};$('#torch').hidden=!caps.torch;
+ $('#steadyTog').hidden=!(S.ui.steady||/dual|triple/i.test(tr.label||''));$('#steady').checked=!!S.ui.steady;
  // zoom lets the card sit further from the lens, where it stays sharp
  const zb=$('#zoomBtn');zb.hidden=!(caps.zoom&&caps.zoom.max>=1.5);
  if(!zb.hidden){zb.dataset.z=Math.min(2,caps.zoom.max);zb.dataset.min=Math.max(1,caps.zoom.min||1);setZoom(!!S.ui.zoom)}
@@ -1232,6 +1235,8 @@ async function setZoom(on){
  try{await tr.applyConstraints({advanced:[{zoom:+(on?zb.dataset.z:zb.dataset.min)}]});S.ui.zoom=on;save();zb.setAttribute('aria-pressed',on);zb.textContent=on?'Zoom 1×':'Zoom 2×'}catch(e){zb.hidden=true}
 }
 $('#zoomBtn').addEventListener('click',()=>setZoom(!S.ui.zoom));
+// Steady lens: stay on the main lens so the picture doesn't jump between lenses. That lens can't focus up close, so the card must be held further away.
+$('#steady').addEventListener('change',e=>{S.ui.steady=e.target.checked;save();stopCam();startCam().then(()=>{if(S.ui.steady)camMsg('Steady lens on: hold the card further away (about 30 cm / a foot) so it stays sharp. Zoom 2× helps it look bigger.')})});
 $('#cam').addEventListener('resize',()=>{if(stream)placeGuide()}); // the picture size can change mid-stream
 function stopCam(){
  loopOn=false;pending=null;stream?.getTracks().forEach(t=>t.stop());stream=null;
@@ -1320,14 +1325,26 @@ async function lockedByName(){
 const camIdle=()=>camMsg('Hold a card inside the frame, about a hand-length from the phone: name at the top, number at the bottom. Blurry? Move it a little further away'+($('#zoomBtn').hidden?'':' and try Zoom')+'. Not picking it up? Tap the picture.');
 // Copy the frame to a canvas first: zooming straight from the video uses a cheaper filter that blurs the tiny print.
 const frameC=document.createElement('canvas');
-function grab(){const v=$('#cam');frameC.width=v.videoWidth;frameC.height=v.videoHeight;frameC.getContext('2d').drawImage(v,0,0);return frameC}
+function grab(){const v=$('#cam');if(!G||G.vw!==v.videoWidth||G.vh!==v.videoHeight)placeGuide();frameC.width=v.videoWidth;frameC.height=v.videoHeight;frameC.getContext('2d').drawImage(v,0,0);return frameC}
+/* How sharp the card looks: average edge strength of a small grey copy of the card's top half */
+const sharpC=document.createElement('canvas');
+function sharpness(v){
+ const W=200,H=Math.round(W*G.h*.5/G.w);sharpC.width=W;sharpC.height=H;
+ const x=sharpC.getContext('2d',{willReadFrequently:true});x.filter='grayscale(1)';x.drawImage(v,G.x,G.y,G.w,G.h*.5,0,0,W,H);
+ const d=x.getImageData(0,0,W,H).data;let sum=0,n=0;
+ for(let y=1;y<H-1;y++)for(let i=1;i<W-1;i++){const p=(y*W+i)*4,c=d[p]*4-d[p-4]-d[p+4]-d[p-W*4]-d[p+W*4];sum+=Math.abs(c);n++}
+ return sum/n;
+}
+let blurN=0;const BLUR_AT=9;
 async function readFrame(){
  if(!$('#cam').videoWidth||!G)return;
  const v=grab();
+ const sh=sharpness(v);blurN=sh<BLUR_AT?blurN+1:0;
  const[n,nameNow]=worker2!==worker?await Promise.all([readNumber(v),readName(v)]):[await readNumber(v),null];
  const nameRead=async()=>nameNow||readName(v);
  if(!n){
   $('#guide').classList.remove('ok');stableKey='';emptyN++;
+  if(blurN>=3&&!pending)camMsg(S.ui.steady?'Blurry. Hold the card further from the phone (about a foot) until the words look sharp. Zoom 2× makes it bigger.':'Blurry. Move the card a little further from the phone, or hold still, until the words look sharp.');
   if(emptyN===3){addedKey='';undone=false;camIdle()}
   // No number in view: every other frame read the name instead. A word counts once two recent reads agree on it,
   // and garbled number reads can still pick out the print.
@@ -1350,6 +1367,7 @@ async function readFrame(){
   }
   return;
  }
+ if(sh<BLUR_AT*.8&&!pending)return camMsg('Too blurry to read. Move the card a little further from the phone and hold still.'); // a number read off a blurry picture is often wrong
  emptyN=0;recentNames=[];const key=n.num+'/'+n.total;
  stableN=key===stableKey?stableN+1:1;stableKey=key;
  $('#guide').classList.add('ok');
