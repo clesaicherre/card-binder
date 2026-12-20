@@ -151,6 +151,10 @@ label.f{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
 .vchart .ln{fill:none;stroke:var(--red);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}.vchart .est{stroke-dasharray:5 5;opacity:.7}
 .vchart .ar{fill:var(--red);opacity:.1}.vchart .gl{stroke:var(--line);stroke-width:1}.vchart .dot{fill:var(--red)}
 .up{color:var(--good)}.down{color:var(--bad)}
+.prot{position:absolute;top:6px;right:6px;border-radius:8px;padding:1px 7px;font-size:12px;font-weight:700;color:#fff;background:#2f6fd0;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.prot.p3{background:#c9302c}
+.store{border:2px solid var(--line);border-radius:12px;padding:10px 12px}.store.p2{border-color:#2f6fd0}.store.p3{border-color:#c9302c}
+.store b{display:block;font-size:17px}.store ul{margin:6px 0 0;padding-left:18px}.store .done{color:var(--good,#2a8a3e);font-weight:700}
 .extras{background:var(--card);border:2px solid var(--line);border-radius:14px;padding:10px 14px;margin:0 0 14px}
 .fBtns{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .found.done{border-color:var(--good)}
@@ -228,6 +232,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
      <option value="type">Pokémon type</option>
      <option value="set">Set</option>
      <option value="rarity">Rarity</option>
+     <option value="store">How to store it</option>
      <option value="kind">Pokémon / Trainer / Energy</option>
      <option value="theme">My themes</option>
      <option value="none">No grouping</option>
@@ -352,7 +357,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
 <script>
 {
 // Home-screen apps keep an old copy of the page: on open, fetch a fresh one and reload if the build differs
-const BUILD='2026-12-20b';
+const BUILD='2026-12-20c';
 async function checkUpdate(){
  try{const t=await (await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'})).text();
   const m=t.match(/const BUILD='([^']+)'/);
@@ -528,7 +533,9 @@ function addCard(card){
  if(ex){ex.qty++;lastAdd={uid:ex.uid,wasNew:false};save();render();toast(`Another ${card.name} added — you have ${ex.qty}`);return}
  const uid=Date.now().toString(36)+Math.random().toString(36).slice(2,6);
  S.cards.push({uid,card,variant:pickVariant(card),qty:1,cond:CONDITIONS[0],themes:[],added:Date.now(),priced:Date.now()});
- lastAdd={uid,wasNew:true};save();render();toast(`${card.name} added to the binder`);
+ lastAdd={uid,wasNew:true};save();render();
+ const pa=protectAdvice(S.cards[S.cards.length-1]);
+ toast(pa.lvl===2?`${card.name} added. It's a special one: put it in a sleeve and hard toploader.`:pa.lvl===1?`${card.name} added. Give it a soft sleeve before the binder.`:`${card.name} added to the binder`);
 }
 function undoAdd(){
  if(!lastAdd)return null;const it=S.cards.find(i=>i.uid===lastAdd.uid);
@@ -550,6 +557,7 @@ function groupKeys(it,by){
  if(by==='type')return c.types?.length?c.types:[c.kind==='Trainer'?'Trainer':c.kind==='Energy'?'Energy':'Other'];
  if(by==='set')return[c.set?.name||'Unknown set'];
  if(by==='rarity')return[c.rarity||'Unlisted rarity'];
+ if(by==='store'){const a=protectAdvice(it);return[STORE[a.lvl]+(a.todo?' (to do)':'')]}
  if(by==='kind')return[c.kind||'Other'];
  if(by==='theme')return it.themes.length?it.themes:['No theme yet'];
  return['All cards'];
@@ -564,12 +572,36 @@ function tileHTML(it){
  const c=it.card;
  return `<button class="tile" data-uid="${esc(it.uid)}" aria-label="${esc(c.name)}, ${esc(c.set?.name)}">
   ${it.qty>1?`<span class="qty">×${it.qty}</span>`:''}
+  ${(a=>a.todo?`<span class="prot p${a.lvl+1}" title="Put it in a ${a.lvl===2?'sleeve and toploader':'soft sleeve'}">${a.lvl===2?'Toploader':'Sleeve'}</span>`:'')(protectAdvice(it))}
   ${c.img?`<img src="${esc(safeUrl(c.img))}" alt="" loading="lazy">`:`<div class="ph">${esc(c.name)}</div>`}
   <span class="nm">${esc(c.name)}</span>
   <span class="meta"><span>${esc(c.set?.name)} · ${esc(c.number)}</span><span class="price">${fmtP(unitPrice(it))}</span></span></button>`;
 }
 /* ---------- value over time ---------- */
-const EXTRAS='__extras';
+const EXTRAS='__extras',PROTECT='__protect';
+/* ---------- storage advice: binder, soft sleeve, or sleeve + hard toploader ----------
+   Based on what one copy is worth and how rare the card is. Shiny, textured and full-art
+   cards scratch and dent easily, so the rarest ones get a hard sleeve even when cheap today. */
+const STORE=['Binder','Soft sleeve, then binder','Soft sleeve + hard toploader','Graded case'];
+const STORE_SHORT=['Binder','Sleeve','Toploader','Graded'];
+function rarityTier(r){
+ r=String(r||'');
+ if(/special illustration|hyper|secret|rainbow|gold|crown|black white|shiny ultra|\bstar\b|☆|prime|legend|ultra beast|amazing/i.test(r))return 3;
+ if(/illustration|ultra|double|full art|vmax|vstar|\bv\b|\bex\b|\bgx\b|radiant|shiny|ace spec|trainer gallery|holo/i.test(r))return 2;
+ return 1;
+}
+function protectAdvice(it){
+ const p=unitPrice(it),v=p?p.n*(p.cur==='EUR'?1.08:1):0,rt=rarityTier(it.card.rarity),why=[];
+ let lvl=0;
+ if(v>=20){lvl=2;why.push(`it's worth about ${usd(v)}`)}
+ else if(v>=5){lvl=1;why.push(`it's worth about ${usd(v)}`)}
+ if(rt===3){if(lvl<2)why.push(`${it.card.rarity} cards are the rarest kind and scratch easily`);lvl=2}
+ else if(rt===2&&lvl<1){lvl=1;why.push(`${it.card.rarity} cards are shiny and scratch easily`)}
+ if(!why.length)why.push(v?`it's worth about ${usd(v)} and is a ${it.card.rarity?it.card.rarity.toLowerCase()+' ':''}card`:`it's a ${it.card.rarity?it.card.rarity.toLowerCase()+' ':''}card`);
+ const stored=it.stored??0;
+ return{lvl,v,why,grade:v>=100,stored,todo:stored<lvl};
+}
+
 const dayKey=t=>{const d=new Date(t);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 function recordValue(total){ // one point a day: the binder's value and size at its latest
  S.hist=S.hist||{};const k=dayKey(Date.now()),v=Math.round(total*100)/100,n=S.cards.reduce((s,i)=>s+i.qty,0),o=S.hist[k];
@@ -620,7 +652,7 @@ function render(){
  $('#stTop').textContent=top&&unitPrice(top)?fmtP(unitPrice(top)):'—';
  $('#stTop').title=top?top.card.name:'';
  // theme chips
- $('#themeChips').innerHTML=[['','All cards'],[EXTRAS,'Extras to trade'],...S.themes.map(t=>[t,t])].map(([v,l])=>
+ $('#themeChips').innerHTML=[['','All cards'],[EXTRAS,'Extras to trade'],[PROTECT,'Needs protecting'],...S.themes.map(t=>[t,t])].map(([v,l])=>
   `<button class="chip" data-theme="${esc(v)}" aria-pressed="${S.ui.theme===v}">${esc(l)}</button>`).join('');
  // body
  const body=$('#colBody');
@@ -634,16 +666,18 @@ function render(){
   return;
  }
  const term=$('#q').value.trim().toLowerCase();
- const ex=S.ui.theme===EXTRAS;
- let list=S.cards.filter(i=>!S.ui.theme||(ex?i.qty>1:i.themes.includes(S.ui.theme)));
+ const ex=S.ui.theme===EXTRAS,pr=S.ui.theme===PROTECT;
+ let list=S.cards.filter(i=>!S.ui.theme||(ex?i.qty>1:pr?protectAdvice(i).todo:i.themes.includes(S.ui.theme)));
  if(term)list=list.filter(i=>[i.card.name,i.card.set?.name,i.card.rarity,...(i.card.types||[]),...i.themes].join(' ').toLowerCase().includes(term));
- if(!list.length){body.innerHTML=ex?`<p class="hint">No extra copies yet. When you have two or more of a card, the spares show up here, ready to trade.</p>`:`<p class="hint">No cards match.</p>`;return}
+ if(!list.length){body.innerHTML=pr?`<p class="hint">Nothing to protect right now. Every card is stored the way we'd suggest. 👍</p>`:ex?`<p class="hint">No extra copies yet. When you have two or more of a card, the spares show up here, ready to trade.</p>`:`<p class="hint">No cards match.</p>`;return}
  const exHead=ex?(()=>{const n=list.reduce((s,i)=>s+i.qty-1,0),v=list.reduce((s,i)=>s+usdValue(i)/i.qty*(i.qty-1),0);
   return `<div class="extras"><b>${n} extra cop${n>1?'ies':'y'}</b> of ${list.length} card${list.length>1?'s':''}, worth about ${usd(v)}. You keep one of each; these are the spares to trade.</div>`})():'';
+ const prHead=pr?(()=>{const t=list.filter(i=>protectAdvice(i).lvl===2).length,sl=list.length-t;
+  return `<div class="extras">${t?`<b>${t} card${t>1?'s':''}</b> should go in a soft sleeve and then a hard toploader. `:''}${sl?`<b>${sl} card${sl>1?'s':''}</b> should get a soft sleeve before going in the binder. `:''}<br><span class="hint">Open a card and set “Where is it now?” once it's done, and it drops off this list.</span></div>`})():'';
  const groups=new Map();
  for(const it of sorted(list,S.ui.sortBy))for(const k of groupKeys(it,S.ui.groupBy)){if(!groups.has(k))groups.set(k,[]);groups.get(k).push(it)}
  const order=[...groups.entries()].sort((a,b)=>b[1].reduce((s,i)=>s+usdValue(i),0)-a[1].reduce((s,i)=>s+usdValue(i),0));
- body.innerHTML=exHead+order.map(([k,items])=>{
+ body.innerHTML=exHead+prHead+order.map(([k,items])=>{
   const col=TYPE_COLORS[k];
   const n=items.reduce((s,i)=>s+i.qty,0);
   return `<section class="group"><div class="ghead">${S.ui.groupBy==='type'&&col?`<span class="dot" style="background:${col}"></span>`:''}
@@ -673,6 +707,14 @@ function drawDlg(){
    ${rows?`<div class="sec"><h3>TCGplayer prices (USD)</h3><div class="scroll"><table><thead><tr><th>Version</th><th>Low</th><th>Mid</th><th>Market</th><th>High</th></tr></thead><tbody>${rows}</tbody></table></div>
     <label class="f">Which version is yours?<select data-act="variant">${Object.keys(vs).map(k=>`<option value="${esc(k)}" ${k===it.variant?'selected':''}>${esc(VARIANT_NAMES[k]||k)}</option>`).join('')}</select></label></div>`:'<p class="hint">No TCGplayer prices listed for this card.</p>'}
    ${c.cm?.trend!=null||c.cm?.avg!=null?`<div class="sec"><h3>Cardmarket (EUR)</h3><p style="margin:0">Trend ${eur(c.cm.trend)} · Avg sold ${eur(c.cm.avg)} · 30-day ${eur(c.cm.avg30)}</p></div>`:''}
+   ${(a=>`<div class="sec"><h3>How to store it</h3><div class="store p${a.lvl+1}">
+    <b>${STORE[a.lvl]}</b>
+    <span>Because ${a.why.join(', and ')}.</span>
+    ${a.lvl===2?`<ul><li>Slide it into a soft clear sleeve (a “penny sleeve”) first, so it can't get scratched.</li><li>Then put the sleeved card into a hard plastic toploader, so it can't bend.</li><li>Keep toploaders standing up in a box, not loose in a bag.</li></ul>`:a.lvl===1?`<ul><li>Put it in a soft clear sleeve (a “penny sleeve”), then into the binder pocket. It stops scratches on the shiny front.</li><li>If it goes up to $20 or more, move it to a hard toploader.</li></ul>`:'<p style="margin:6px 0 0">A binder pocket is plenty for this one.</p>'}
+    ${a.grade?`<p style="margin:6px 0 0">💡 Worth $100 or more: if it's in great shape (no white edges, scratches or bends), it may be worth getting it graded.</p>`:''}
+    <label class="f" style="margin-top:8px">Where is it now?<select data-act="stored">${STORE.map((x,i)=>`<option value="${i}" ${i===a.stored?'selected':''}>${x}</option>`).join('')}</select></label>
+    ${a.lvl&&!a.todo?'<p class="done" style="margin:6px 0 0">✓ Stored safely</p>':''}
+   </div></div>`)(protectAdvice(it))}
    <div class="sec"><h3>Your copy</h3>
     <div class="row" style="align-items:center">
      <div class="stepper" style="flex:none"><button data-act="minus" aria-label="One fewer">−</button><span>${it.qty}</span><button data-act="plus" aria-label="One more">+</button></div>
@@ -706,6 +748,7 @@ dlg.addEventListener('change',e=>{
  const a=e.target.dataset.act;if(!cur)return;
  if(a==='variant'){cur.variant=e.target.value;save();drawDlg();render()}
  if(a==='cond'){cur.cond=e.target.value;save()}
+ if(a==='stored'){cur.stored=+e.target.value;save();drawDlg();render()}
 });
 dlg.addEventListener('submit',e=>{
  e.preventDefault();const t=new FormData(e.target).get('t')?.toString().trim();
