@@ -357,7 +357,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
 <script>
 {
 // Home-screen apps keep an old copy of the page: on open, fetch a fresh one and reload if the build differs
-const BUILD='2026-12-20c';
+const BUILD='2026-12-20d';
 async function checkUpdate(){
  try{const t=await (await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'})).text();
   const m=t.match(/const BUILD='([^']+)'/);
@@ -593,8 +593,7 @@ function rarityTier(r){
 function protectAdvice(it){
  const p=unitPrice(it),v=p?p.n*(p.cur==='EUR'?1.08:1):0,rt=rarityTier(it.card.rarity),why=[];
  let lvl=0;
- if(v>=20){lvl=2;why.push(`it's worth about ${usd(v)}`)}
- else if(v>=5){lvl=1;why.push(`it's worth about ${usd(v)}`)}
+ if(v>=5){lvl=2;why.push(`it's worth about ${usd(v)}`)}
  if(rt===3){if(lvl<2)why.push(`${it.card.rarity} cards are the rarest kind and scratch easily`);lvl=2}
  else if(rt===2&&lvl<1){lvl=1;why.push(`${it.card.rarity} cards are shiny and scratch easily`)}
  if(!why.length)why.push(v?`it's worth about ${usd(v)} and is a ${it.card.rarity?it.card.rarity.toLowerCase()+' ':''}card`:`it's a ${it.card.rarity?it.card.rarity.toLowerCase()+' ':''}card`);
@@ -710,7 +709,7 @@ function drawDlg(){
    ${(a=>`<div class="sec"><h3>How to store it</h3><div class="store p${a.lvl+1}">
     <b>${STORE[a.lvl]}</b>
     <span>Because ${a.why.join(', and ')}.</span>
-    ${a.lvl===2?`<ul><li>Slide it into a soft clear sleeve (a “penny sleeve”) first, so it can't get scratched.</li><li>Then put the sleeved card into a hard plastic toploader, so it can't bend.</li><li>Keep toploaders standing up in a box, not loose in a bag.</li></ul>`:a.lvl===1?`<ul><li>Put it in a soft clear sleeve (a “penny sleeve”), then into the binder pocket. It stops scratches on the shiny front.</li><li>If it goes up to $20 or more, move it to a hard toploader.</li></ul>`:'<p style="margin:6px 0 0">A binder pocket is plenty for this one.</p>'}
+    ${a.lvl===2?`<ul><li>Slide it into a soft clear sleeve (a “penny sleeve”) first, so it can't get scratched.</li><li>Then put the sleeved card into a hard plastic toploader, so it can't bend.</li><li>Keep toploaders standing up in a box, not loose in a bag.</li></ul>`:a.lvl===1?`<ul><li>Put it in a soft clear sleeve (a “penny sleeve”), then into the binder pocket. It stops scratches on the shiny front.</li><li>If it goes up to $5 or more, move it to a hard toploader.</li></ul>`:'<p style="margin:6px 0 0">A binder pocket is plenty for this one.</p>'}
     ${a.grade?`<p style="margin:6px 0 0">💡 Worth $100 or more: if it's in great shape (no white edges, scratches or bends), it may be worth getting it graded.</p>`:''}
     <label class="f" style="margin-top:8px">Where is it now?<select data-act="stored">${STORE.map((x,i)=>`<option value="${i}" ${i===a.stored?'selected':''}>${x}</option>`).join('')}</select></label>
     ${a.lvl&&!a.todo?'<p class="done" style="margin:6px 0 0">✓ Stored safely</p>':''}
