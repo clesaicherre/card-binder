@@ -160,6 +160,7 @@ label.f{display:grid;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
 .fBtns{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .found.done{border-color:var(--good)}
 .fOpts{grid-column:1/-1;display:flex;gap:6px 8px;flex-wrap:wrap;align-items:center}.fOpts .chips{margin:0}.fOpts .chip,.nextbox .chip{min-height:38px;padding:6px 12px}
+#dlgImp .dlg{display:grid;grid-template-columns:1fr;gap:10px;max-width:440px}#dlgImp ul{margin:0;padding-left:18px;max-height:30vh;overflow:auto}#dlgImp .btn{width:100%}
 #dlgType .dlg{display:grid;grid-template-columns:1fr;gap:10px;max-width:360px}#dlgType img{width:140px;margin:0 auto;border-radius:8px}#dlgType .btn{width:100%}
 .nextbox{display:grid;gap:6px;margin:0 0 6px}.nextbox .chips{margin:0}
 .notetag{position:absolute;bottom:52px;right:6px;background:#ffcb05;color:#16181d;border-radius:8px;padding:0 6px;font-size:12px;font-weight:700}
@@ -337,6 +338,7 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
      <button class="btn" type="submit">Search</button>
     </form>
     <p class="hint">Tip: the number in the bottom corner narrows it to the exact print.</p>
+    <p class="hint" style="margin-top:4px">Moving from the Dex app? <label style="color:var(--blue,#2f6fd0);text-decoration:underline;cursor:pointer">Import its CSV export<input type="file" class="dexFile" accept=".csv,text/csv,text/plain,text/comma-separated-values" hidden></label></p>
    </div>
    <div class="panel">
     <h2 id="resTitle">Matches</h2>
@@ -360,6 +362,8 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
     <button class="btn ghost" id="exportBtn">Save backup file</button>
     <label class="btn ghost" style="display:grid;place-items:center">Restore backup file<input type="file" id="importFile" accept="application/json,.json,text/plain" hidden></label>
    </div>
+   <p style="margin:12px 0 4px"><b>Coming from the Dex app?</b> In Dex, go to Settings › Data › Export Collection and save the CSV file. Then pick it here. Cards you already have aren't added twice.</p>
+   <label class="btn ghost" style="display:grid;place-items:center;max-width:320px">Import from Dex (CSV)<input type="file" class="dexFile" accept=".csv,text/csv,text/plain,text/comma-separated-values" hidden></label>
   </details>
  </footer>
 </main>
@@ -367,12 +371,13 @@ footer{color:var(--mute);font-size:13px;padding:20px 0 40px;border-top:2px solid
 <dialog id="dlg"></dialog>
 <dialog id="dlg2"></dialog>
 <dialog id="dlgType"></dialog>
+<dialog id="dlgImp"></dialog>
 <div class="toast" id="toast" role="status"></div>
 
 <script>
 {
 // Home-screen apps keep an old copy of the page: on open, fetch a fresh one and reload if the build differs
-const BUILD='2026-12-20g';
+const BUILD='2026-12-25a';
 async function checkUpdate(){
  try{const t=await (await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'})).text();
   const m=t.match(/const BUILD='([^']+)'/);
@@ -549,9 +554,10 @@ function typeOptions(c,cur){ // every type, the ones with a price first (and the
  return all.map(k=>{const p=v[k]&&(v[k].market??v[k].mid);return `<option value="${esc(k)}" ${k===cur?'selected':''}>${esc(VARIANT_NAMES[k]||k)}${p!=null?' · '+usd(p):''}</option>`}).join('');
 }
 function unitPrice(it){
+ if(it.vlabel&&it.fixedPrice!=null)return{n:it.fixedPrice,cur:'USD'}; // a special version (stamped, Master Ball…) the price list doesn't cover: the price Dex gave
  const v=it.card.tcg?.variants?.[it.variant];
  const n=v?(v.market??v.mid??v.low):null;
- return n!=null?{n,cur:'USD'}:(it.card.cm?.trend!=null?{n:it.card.cm.trend,cur:'EUR'}:null);
+ return n!=null?{n,cur:'USD'}:it.dexPrice!=null?{n:it.dexPrice,cur:'USD'}:(it.card.cm?.trend!=null?{n:it.card.cm.trend,cur:'EUR'}:null); // no US price listed: the one Dex gave, if imported
 }
 const fmtP=p=>!p?'—':p.cur==='USD'?usd(p.n):eur(p.n);
 const usdValue=it=>{const p=unitPrice(it);return p&&p.cur==='USD'?p.n*it.qty:0};
@@ -611,7 +617,7 @@ function tileHTML(it){
   ${c.img?`<img src="${esc(safeUrl(c.img))}" alt="" loading="lazy">`:`<div class="ph">${esc(c.name)}</div>`}
   <span class="nm">${esc(c.name)}</span>
   ${it.note?`<span class="notetag" title="${esc(it.note)}">Note</span>`:''}
-  <span class="meta"><span>${esc(c.set?.name)} · ${esc(c.number)}${it.variant&&it.variant!==pickVariant(c)?' · '+esc(VARIANT_NAMES[it.variant]||it.variant):''}</span><span class="price">${fmtP(unitPrice(it))}</span></span></button>`;
+  <span class="meta"><span>${esc(c.set?.name)} · ${esc(c.number)}${it.vlabel?' · '+esc(it.vlabel):it.variant&&it.variant!==pickVariant(c)?' · '+esc(VARIANT_NAMES[it.variant]||it.variant):''}</span><span class="price">${fmtP(unitPrice(it))}</span></span></button>`;
 }
 /* ---------- value over time ---------- */
 const EXTRAS='__extras',PROTECT='__protect';
@@ -744,7 +750,7 @@ function drawDlg(){
    <div>${(c.types||[]).map(t=>`<span class="ttype" style="background:${TYPE_COLORS[t]||'#777'}">${esc(t)}</span>`).join('')}</div>
    <div class="sec"><span class="hint">Worth each${it.qty>1?` (you have ${it.qty}: ${p&&p.cur==='USD'?usd(p.n*it.qty):'—'} total)`:''}</span>
     <div class="big">${fmtP(p)}</div>
-    <span class="hint">${upd?'Market data from '+esc(String(upd).slice(0,10).replace(/\//g,'-')):'No market date listed'} · checked ${new Date(it.priced).toLocaleString()}</span></div>
+    ${it.dexPrice!=null&&!(c.tcg?.variants?.[it.variant])?'<span class="hint">No US price listed for this card, so this is the price from your Dex file (not updated).</span><br>':''}<span class="hint">${upd?'Market data from '+esc(String(upd).slice(0,10).replace(/\//g,'-')):'No market date listed'} · checked ${new Date(it.priced).toLocaleString()}</span></div>
    ${rows?`<div class="sec"><h3>TCGplayer prices (USD)</h3><div class="scroll"><table><thead><tr><th>Version</th><th>Low</th><th>Mid</th><th>Market</th><th>High</th></tr></thead><tbody>${rows}</tbody></table></div></div>`:'<p class="hint">No TCGplayer prices listed for this card.</p>'}
    ${c.cm?.trend!=null||c.cm?.avg!=null?`<div class="sec"><h3>Cardmarket (EUR)</h3><p style="margin:0">Trend ${eur(c.cm.trend)} · Avg sold ${eur(c.cm.avg)} · 30-day ${eur(c.cm.avg30)}</p></div>`:''}
    ${(a=>`<div class="sec"><h3>How to store it</h3><div class="store p${a.lvl+1}">
@@ -760,6 +766,7 @@ function drawDlg(){
      <div class="stepper" style="flex:none"><button data-act="minus" aria-label="One fewer">−</button><span>${it.qty}</span><button data-act="plus" aria-label="One more">+</button></div>
      <label class="f">Condition<select data-act="cond">${CONDITIONS.map(x=>`<option ${x===it.cond?'selected':''}>${x}</option>`).join('')}</select></label>
     </div>
+    ${it.vlabel?`<p style="margin:0"><b>Version:</b> ${esc(it.vlabel)} <span class="hint">(from Dex${it.fixedPrice!=null?`; its price ${usd(it.fixedPrice)} is from your Dex file and isn't updated`:''})</span></p>`:''}
     <label class="f">Type of card<select data-act="variant">${typeOptions(c,it.variant)}</select></label>
     ${it.note?`<label class="f">Note<textarea data-act="note" rows="2" maxlength="300">${esc(it.note)}</textarea></label>`:''}
     <p class="hint" style="margin:0">Added ${addedText(it)}</p></div>
@@ -789,7 +796,7 @@ dlg.addEventListener('click',e=>{
 });
 dlg.addEventListener('change',e=>{
  const a=e.target.dataset.act;if(!cur)return;
- if(a==='variant'){cur.variant=e.target.value;cur.vUser=true;save();drawDlg();render()}
+ if(a==='variant'){cur.variant=e.target.value;cur.vUser=true;delete cur.vlabel;delete cur.fixedPrice;save();drawDlg();render()}
  if(a==='note'){cur.note=e.target.value.trim();save();render()}
  if(a==='cond'){cur.cond=e.target.value;save()}
  if(a==='stored'){cur.stored=+e.target.value;save();drawDlg();render()}
@@ -1584,6 +1591,93 @@ function mergeIn(d){
  S.themes=[...new Set([...S.themes,...(d.themes||[])])];
  save();render();return n;
 }
+/* ---------- import a CSV from the Dex app ----------
+   Dex saves UTF-16 text, separated by semicolons, one row per card and version:
+   Type;Category;Locale;Series;Set;Id;Number;Name;Variant;Rarity;Illustrator;Quantity;Price;Note 1… (rows with Quantity 0 are cards not owned) */
+function decodeText(buf){
+ const b=new Uint8Array(buf);
+ if(b[0]===0xFF&&b[1]===0xFE)return new TextDecoder('utf-16le').decode(buf);
+ if(b[0]===0xFE&&b[1]===0xFF)return new TextDecoder('utf-16be').decode(buf);
+ if(b.length>3&&b[1]===0&&b[3]===0)return new TextDecoder('utf-16le').decode(buf); // UTF-16 without the marker
+ return new TextDecoder('utf-8').decode(buf);
+}
+function parseCSV(t){
+ t=t.replace(/^\uFEFF/,'');const first=t.split(/\r?\n/)[0]||'';
+ const sep=[';',',','\t'].sort((a,b)=>first.split(b).length-first.split(a).length)[0];
+ const rows=[];let row=[],f='',q=false;
+ for(let i=0;i<t.length;i++){const ch=t[i];
+  if(q){if(ch==='"'){if(t[i+1]==='"'){f+='"';i++}else q=false}else f+=ch}
+  else if(ch==='"')q=true;
+  else if(ch===sep){row.push(f);f=''}
+  else if(ch==='\n'||ch==='\r'){if(ch==='\r'&&t[i+1]==='\n')i++;row.push(f);f='';if(row.some(x=>x.trim()))rows.push(row);row=[]}
+  else f+=ch}
+ row.push(f);if(row.some(x=>x.trim()))rows.push(row);
+ return rows;
+}
+const DEX_STD={normal:'normal',regular:'normal',holo:'holofoil',reverseholo:'reverseHolofoil'};
+function dexVariant(v){ // Dex's version name -> [price-list type or '' for the card's usual one, special name to keep or '']
+ const k=nkey(v);if(!k)return['',''];if(DEX_STD[k])return[DEX_STD[k],''];
+ if(/ball|reverse|energysymbol/.test(k))return['reverseHolofoil',v]; // Poké Ball / Master Ball patterns are reverse holos
+ if(/holo|cosmos|foil/.test(k))return['holofoil',v];
+ return['',v]; // stamped and promo versions: 30th Anniversary, Play! Pokémon, GameStop…
+}
+async function readDexCSV(file,onStep){
+ const rows=parseCSV(decodeText(await file.arrayBuffer()));if(rows.length<2)throw new Error('empty');
+ const h=rows[0].map(x=>nkey(x)),col=(...n)=>{for(const x of n){const i=h.indexOf(x);if(i>=0)return i}return -1};
+ const C={set:col('set','setname','expansion'),id:col('id','cardid'),num:col('number','cardnumber','collectornumber','no'),name:col('name','cardname'),
+  variant:col('variant','finish','printing','version'),qty:col('quantity','qty','count','copies'),price:col('price','marketprice'),locale:col('locale','language'),rarity:col('rarity')};
+ if(C.name<0||(C.set<0&&C.id<0))throw new Error('columns');
+ const get=(r,k)=>C[k]>=0?(r[C[k]]||'').trim():'';
+ const items=rows.slice(1).map(r=>({set:get(r,'set'),code:get(r,'id').replace(/-[^-]*$/,''),dexId:get(r,'id'),num:get(r,'num'),name:get(r,'name'),variant:get(r,'variant'),
+  qty:C.qty>=0?parseInt(get(r,'qty'))||0:1,price:parseFloat(get(r,'price').replace(/[^0-9.]/g,'')),locale:get(r,'locale')})).filter(x=>x.name&&x.qty>0);
+ const sets=await getSets(),list=[...sets.values()],setMemo=new Map();
+ const findSet=it=>{const k=nkey(it.set),c=it.code.toLowerCase();
+  return list.find(s=>nkey(s.name)===k)||list.find(s=>s.id.toLowerCase()===c)||list.find(s=>k&&nkey(s.name).replace(/blackstar/,'')===k.replace(/blackstar/,''))};
+ const setCards=id=>setMemo.get(id)||(setMemo.set(id,getJSON(`${DEX}/sets/${encodeURIComponent(id)}`).then(x=>x.cards||[]).catch(()=>[])),setMemo.get(id));
+ const fits=(a,b)=>{const p=x=>plain(x).replace(/[^a-z0-9]/g,'');return p(a)===p(b)||p(a).includes(p(b))||p(b).includes(p(a))||nameScore(a,b.split(/\s+/))>=.75};
+ const ok=[],bad=[];let done=0;
+ const one=async it=>{
+  try{
+   if(/japan|^ja/i.test(it.locale))throw new Error('Japanese cards aren\'t in the card database');
+   const [n,tot]=it.num.split('/'),st=findSet(it);let id=null;
+   if(st){const c=(await setCards(st.id)).find(x=>normNum(x.localId)===normNum(n)&&fits(x.name,it.name));if(c)id=c.id}
+   if(!id){const f=await findCards({names:[it.name],num:n,total:tot?+tot:null,limit:1});if(f[0]&&normNum(f[0].number)===normNum(n))return ok.push({it,card:f[0]})}
+   if(!id)throw new Error(st?'not in the card database':'set not found');
+   ok.push({it,card:await dexOnce(id)});
+  }catch(e){bad.push({it,why:e.message})}
+  finally{onStep?.(++done,items.length)}
+ };
+ for(let i=0;i<items.length;i+=8)await Promise.all(items.slice(i,i+8).map(one));
+ return{ok,bad,total:items.length};
+}
+function addDexRows(ok){ // re-importing a later export only adds what's new: each Dex row remembers how many it has added
+ const byKey=new Map();for(const i of S.cards)for(const k of Object.keys(i.dexRows||{}))byKey.set(k,i);
+ let added=0;
+ for(const{it,card}of ok){
+  const key=(it.dexId||card.id)+'|'+it.variant;
+  const[t,label]=dexVariant(it.variant),variant=t?chooseVariant(card,t):pickVariant(card);
+  let item=byKey.get(key);const had=item?.dexRows[key]||0,more=it.qty-had;if(more<=0)continue;
+  if(!item)item=S.cards.find(i=>i.card.id===card.id&&i.variant===variant&&(i.vlabel||'')===label);
+  if(item){item.qty+=more;if(isFinite(it.price)&&!label)item.dexPrice=it.price}
+  else{item={uid:Date.now().toString(36)+Math.random().toString(36).slice(2,6),card,variant,vUser:!!t,qty:more,cond:CONDITIONS[0],themes:[],added:Date.now(),priced:Date.now()};
+   if(label){item.vlabel=label;if(isFinite(it.price))item.fixedPrice=it.price}else if(isFinite(it.price))item.dexPrice=it.price;S.cards.push(item)}
+  (item.dexRows||={})[key]=it.qty;byKey.set(key,item);added+=more;
+ }
+ save();render();return added;
+}
+document.querySelectorAll('.dexFile').forEach(inp=>inp.addEventListener('change',async e=>{
+ const file=e.target.files[0];e.target.value='';if(!file)return;
+ const d=$('#dlgImp');d.innerHTML='<div class="dlg"><h2 style="font-size:22px;margin:0">Importing from Dex</h2><p id="impMsg">Reading the file…</p><div class="bar"><i id="impBar"></i></div></div>';d.showModal();
+ let r;
+ try{r=await readDexCSV(file,(n,t)=>{$('#impMsg').textContent=`Finding your cards… ${n} of ${t}`;$('#impBar').style.width=Math.round(n/t*100)+'%'})}
+ catch(err){d.innerHTML=`<form method="dialog" class="dlg"><h2 style="font-size:22px;margin:0">Couldn't import that file</h2><p>${err.message==='columns'||err.message==='empty'?'It doesn\'t look like a Dex collection export. In Dex, use Settings › Data › Export Collection.':'Couldn\'t reach the card database. Check the internet connection and try again.'}</p><button class="btn">OK</button></form>`;return}
+ const n=r.ok.reduce((s,x)=>s+x.it.qty,0),special=r.ok.filter(x=>dexVariant(x.it.variant)[1]).length;
+ d.innerHTML=`<form method="dialog" class="dlg"><h2 style="font-size:22px;margin:0">Found ${n} card${n===1?'':'s'}</h2>
+  <p style="margin:0">${r.ok.length} of ${r.total} rows from Dex matched, with their type (regular, holo, reverse holo) and how many you have.${special?` ${special} special version${special>1?'s':''} (stamped, Master Ball, Cosmos holo…) keep their Dex name and price.`:''}</p>
+  ${r.bad.length?`<p style="margin:0"><b>Couldn't match ${r.bad.length}:</b></p><ul>${r.bad.map(b=>`<li>${esc(b.it.name)} · ${esc(b.it.set)} ${esc(b.it.num)} <span class="hint">(${esc(b.why)})</span></li>`).join('')}</ul><p class="hint" style="margin:0">You can add those by hand with the search on the Scan &amp; add page.</p>`:''}
+  <button class="btn red" value="add">Add them to my binder</button><button class="btn ghost" value="">Cancel</button></form>`;
+ d.returnValue='';d.onclose=()=>{if(d.returnValue!=='add')return;const a=addDexRows(r.ok);toast(a?`Added ${a} card${a>1?'s':''} from Dex`:'Those cards are already in your binder');go('col')};
+}));
 const merged=n=>toast(n?`Added ${n} card${n>1?'s':''}`:'Those cards are already here');
 $('#copyBtn').addEventListener('click',async()=>{
  const n=S.cards.reduce((s,i)=>s+i.qty,0);if(!n){toast('No cards here to copy');return}
